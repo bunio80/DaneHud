@@ -162,10 +162,15 @@ and `/data pl` and `/data en` switch the language.
 
 ### Credits
 
-The HUD elements follow the commands players know from **Automatic LCDs 2**.
-The logistics logic follows the behaviour that players know from **Isy's Inventory Manager**:
-the container keywords, the special container format and the refinery and autocrafting rules.
-Grid HUD & Logistics is a separate, independent implementation. It is not affiliated with either script and contains no code from them.
+- **Automatic LCDs 2** by MMaster: most HUD elements follow its commands and block filters. How `Details` picks lines
+  is modelled on that script.
+- **Isy's Inventory Manager** by Isy: the container keywords, the special container format, and the sorting, refinery,
+  uranium and autocrafting rules are modelled on that script. We studied how it works and rewrote those parts in C#
+  for a plugin, so some of the logic closely follows the original.
+  The four lines that explain the special container modes in Custom Data are quoted from that script.
+  Isy's Inventory Manager is © Isy, all rights reserved.
+
+Thank you to both authors. Grid HUD & Logistics is a separate project and is not affiliated with either of them.
 
 ### License
 
@@ -293,10 +298,15 @@ a `/data pl` i `/data en` zmieniają język.
 
 ### Podziękowania
 
-Elementy HUD działają według poleceń znanych graczom z **Automatic LCDs 2**.
-Logistyka działa według reguł znanych z **Isy's Inventory Manager**: słowa w nazwach kontenerów,
-format kontenerów specjalnych oraz zasady dla rafinerii i autocraftingu.
-Grid HUD & Logistics to osobna, niezależna implementacja. Nie jest związany z żadnym z tych skryptów i nie zawiera ich kodu.
+- **Automatic LCDs 2** (autor: MMaster): większość elementów HUD działa według jego poleceń i filtrów bloków.
+  Wybieranie linii w `Details` jest wzorowane na tym skrypcie.
+- **Isy's Inventory Manager** (autor: Isy): słowa w nazwach kontenerów, format kontenerów specjalnych oraz zasady
+  sortowania, rafinerii, uranu i autocraftingu są wzorowane na tym skrypcie. Sprawdziliśmy, jak działa, i napisaliśmy
+  te części od nowa w C# dla pluginu, więc część logiki jest bardzo podobna do oryginału.
+  Cztery linie opisujące tryby kontenerów specjalnych w Custom Data to cytat z tego skryptu.
+  Isy's Inventory Manager: © Isy, wszelkie prawa zastrzeżone.
+
+Dziękujemy obu autorom. Grid HUD & Logistics to osobny projekt, niezwiązany z żadnym z nich.
 
 ### Licencja
 
