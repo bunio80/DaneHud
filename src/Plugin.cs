@@ -23,7 +23,7 @@ namespace DaneHud
 
     public class Plugin : IPlugin
     {
-        internal const string Version = "32";
+        internal const string Version = "32.1";
         internal static Config Cfg;
         internal static volatile Snapshot Shown;      // okna i wiersze do narysowania (null = nic)
         internal static bool Seated;
@@ -41,9 +41,6 @@ namespace DaneHud
 
         public void Init(object gameInstance)
         {
-            // v30: MySession.OnUnloading odpala się na początku rozładowania świata, gdy bloki jeszcze istnieją
-            // (wcześniej Release() szło dopiero z Update po rozładowaniu i konwejery zostawały wyłączone na serwerze)
-            try { Sandbox.Game.World.MySession.OnUnloading += OnSessionUnloading; } catch (Exception e) { Log("OnUnloading: " + e); }
             Cfg = Config.Load();
             VirtualTerminal.Apply();
             MyLog.Default.WriteLine("DaneHud v" + Version + " loaded");
@@ -55,14 +52,8 @@ namespace DaneHud
             MyGuiSandbox.AddScreen(new MainScreen(Cfg ?? (Cfg = Config.Load())));
         }
 
-        static void OnSessionUnloading()
-        {
-            try { Magazyn.I.Release(); } catch (Exception e) { Log("unload release: " + e); }
-        }
-
         public void Dispose()
         {
-            try { Sandbox.Game.World.MySession.OnUnloading -= OnSessionUnloading; } catch { }
             Magazyn.I.Release();
             Unhook();
         }

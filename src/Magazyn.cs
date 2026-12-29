@@ -34,8 +34,8 @@ namespace DaneHud
         int budget;
         readonly Dictionary<string, DateTime> cooldown = new Dictionary<string, DateTime>();
         readonly Dictionary<string, DateTime> queueCooldown = new Dictionary<string, DateTime>();
-        readonly HashSet<long> conveyorOff = new HashSet<long>();      // rafinerie, którym wyłączyliśmy pobieranie z konwejera
-        readonly HashSet<long> reactorOff = new HashSet<long>();       // reaktory, którym wyłączyliśmy pobieranie z konwejera
+        // v32.1: plugin nie wyłącza konwejerów. Tu bloki, którym w tej sesji już je włączył (naprawa po v32 i starszych)
+        readonly HashSet<long> conveyorChecked = new HashSet<long>();
 
         static string T(string pl, string en) => L.T(pl, en);
 
@@ -64,6 +64,9 @@ namespace DaneHud
             ScriptName = script != null ? Ctx.NameOf((MyCubeBlock)script) : "";
             if (script != null)
             {
+                // skrypt wyłącza konwejery bazy; gdy zniknie, plugin włączy je z powrotem (zadokowane statki: dalej raz na sesję)
+                foreach (var b in w.Refineries.Concat(w.Reactors))
+                    if (!w.DockedGrids.Contains(b.CubeGrid.EntityId)) conveyorChecked.Remove(b.EntityId);
                 // rafinerie obsługuje skrypt PB 24/7 — plugin tylko podaje mu ustawienia
                 if (cycle % 20 == 7) WriteScriptConfig(script, m);
                 if (!scriptChecked && script is Sandbox.ModAPI.IMyProgrammableBlock spb)
@@ -93,19 +96,25 @@ namespace DaneHud
             if (cycle % 240 == 0) Unreachable.Clear();
         }
 
-        /// <summary>Wstałeś z fotela albo wyłączyłeś magazyn: rafinerie znowu same pobierają rudę (działa też, gdy nie grasz).</summary>
+        /// <summary>Wstałeś z fotela albo wyłączyłeś magazyn. Nie ma czego przywracać: plugin nie zostawia zmienionych ustawień bloków.</summary>
         public void Release()
         {
-            foreach (var id in reactorOff)
-                if (MyEntities.TryGetEntityById(id, out var e) && e is Ing.IMyReactor r && !e.Closed && !r.UseConveyorSystem)
-                    try { r.UseConveyorSystem = true; } catch { }
-            reactorOff.Clear();
-            if (conveyorOff.Count == 0) return;
-            foreach (var id in conveyorOff)
-                if (MyEntities.TryGetEntityById(id, out var e) && e is Ing.IMyRefinery r && !e.Closed && !r.UseConveyorSystem)
-                    try { r.UseConveyorSystem = true; } catch { }
-            conveyorOff.Clear();
             State = "";
+        }
+
+        /// <summary>
+        /// v32.1: do v32 plugin wyłączał pobieranie z konwejera na czas pracy, a po wyjściu ze świata serwer nie dostawał
+        /// prośby o włączenie i blok zostawał odcięty. Teraz nic nie wyłącza, a taki blok raz na sesję włącza z powrotem.
+        /// </summary>
+        void RestoreConveyor(MyCubeBlock b)
+        {
+            if (!conveyorChecked.Add(b.EntityId)) return;
+            try
+            {
+                if (b is Ing.IMyRefinery rf && !rf.UseConveyorSystem) rf.UseConveyorSystem = true;
+                else if (b is Ing.IMyReactor re && !re.UseConveyorSystem) re.UseConveyorSystem = true;
+            }
+            catch (Exception e) { Plugin.LogOnce("conveyor", e); }
         }
 
         // ------------------------------------------------------------------ skrypt PB rafinerii (24/7 na serwerze)
@@ -783,26 +792,28 @@ namespace DaneHud
             var refs = w.Refineries;
             if (refs.Count == 0) return;
 
-            // rafinerie mają brać rudę tylko od nas (jak w poprawionym Isy) — inaczej gra wrzuca całą rudę do pierwszej
-            foreach (var r in refs)
-            {
-                conveyorOff.Add(r.EntityId);   // po wstaniu z fotela włączymy pobieranie wszystkim (także wyłączonym wcześniej przez Isy)
-                if (r is Ing.IMyRefinery rr && rr.UseConveyorSystem)
-                    try { rr.UseConveyorSystem = false; } catch { }
-            }
+            foreach (var r in refs) RestoreConveyor(r);
 
             if (cycle % 4 != 0) return;
-            // Te same zasady, które gracze znają z Isy's Inventory Manager (własna implementacja):
-            //  lista rud: najpierw fixedRefiningList (kolejność z ustawień), potem rudy, których sztabek jest najmniej
-            //  pełna rafineria (98%) bez pierwszej dostępnej rudy z listy — cała zawartość wraca do magazynu
-            //  każda ruda wg listy po równo: ceil(suma / liczba rafinerii), nadmiar > 10% wraca
+            // Tryb bez skryptu PB: gra dalej sama pobiera rudę konwejerem (gdy rafineria spadnie poniżej progu wypełnienia),
+            // dlatego nadmiar NIE wraca do magazynu — rafineria zaraz wciągnęłaby go z powrotem.
+            //  lista rud: najpierw kolejność z ustawień, potem rudy, których sztabek jest najmniej
+            //  pełna rafineria bez pierwszej dostępnej rudy z listy robi na nią tylko tyle miejsca, ile trzeba (najwyżej 30%)
+            //  każda ruda wg listy po równo: z magazynu, a gdy tam jej nie ma — z rafinerii, które mają jej za dużo
             //  pierwsza ruda z listy, którą rafineria ma, idzie na początek jej kolejki
             var storage = w.Storage(ItemCat.Ore);
             var ins = refs.Select(r => r.GetInventory(0) as MyInventory).Where(i => i != null).ToList();
             if (ins.Count == 0) return;
             Func<MyInventory, bool> hasSpace = i => (double)i.CurrentVolume < (double)i.MaxVolume * 0.98;   // ư(inventoryFullBuffer)
 
-            // ile jest każdej rudy (magazyn + rafinerie) i sztabek
+            // ile jest każdej rudy (magazyn + rafinerie; stored = sam magazyn) i sztabek
+            var stored = new Dictionary<MyDefinitionId, double>();
+            foreach (var z in storage)
+                foreach (var it in z.I.GetItems())
+                {
+                    var id = new MyDefinitionId(it.Content.TypeId, it.Content.SubtypeId);
+                    stored.TryGetValue(id, out var t); stored[id] = t + (double)it.Amount;
+                }
             var total = new Dictionary<MyDefinitionId, double>();
             var ingots = new Dictionary<string, double>();
             foreach (var x in storage.Select(z => z.I).Concat(ins))
@@ -831,50 +842,77 @@ namespace DaneHud
             order = order.Where(o => ins.Any(i => i.CheckConstraint(o))).ToList();
             Func<MyDefinitionId, double> amount = id => total.TryGetValue(id, out var v) ? v : 0;
 
-            // pierwsza ruda z listy, której jest > 100 — pełna rafineria bez niej oddaje wszystko do magazynu
+            Func<MyDefinitionId, double> inStore = id => stored.TryGetValue(id, out var v) ? v : 0;
+            // żądania idą przez sieć: nie dosypuj po kilka kg
+            Func<double, double> minMove = share => Math.Max(50, share * 0.05);
+
+            // pierwsza ruda z listy, której jest > 100 — pełna rafineria bez niej robi na nią miejsce (od końca kolejki)
             var top = order.FirstOrDefault(o => amount(o) > 100);
             PrimaryOre = top.TypeId.IsNull ? "" : Ctx.ItemName(top);
             if (!top.TypeId.IsNull)
-                foreach (var inv in ins)
-                {
-                    if (budget <= 0) break;
-                    if (hasSpace(inv) || (double)inv.GetItemAmount(top) > 0) continue;
-                    foreach (var item in inv.GetItems().ToList())
+            {
+                double topShare = Math.Ceiling(amount(top) / ins.Count);
+                // tylko gdy zaraz będzie co dosypać — inaczej opróżniałaby się w kółko
+                if (topShare >= 50 && (inStore(top) >= 100 || ins.Any(i => (double)i.GetItemAmount(top) > topShare * 1.1 + 50)))
+                    foreach (var inv in ins)
                     {
-                        var dst = storage.FirstOrDefault(z => z.Fill < 0.99);
-                        if (dst == null || budget <= 0) break;
-                        Move(inv, item, dst.I, (double)item.Amount, T("miejsce dla ", "room for ") + Ctx.ItemName(top));
+                        if (budget <= 0) break;
+                        if (hasSpace(inv) || (double)inv.GetItemAmount(top) > 0) continue;
+                        double max = (double)inv.MaxVolume;
+                        double free = Math.Max(max * 0.05, Math.Min(max * 0.3, topShare * UnitVolume(top)));
+                        foreach (var item in inv.GetItems().Reverse<MyPhysicalInventoryItem>().ToList())
+                        {
+                            var dst = storage.FirstOrDefault(z => z.Fill < 0.99);
+                            if (dst == null || budget <= 0 || free <= max * 0.001) break;
+                            double vol = UnitVolume(new MyDefinitionId(item.Content.TypeId, item.Content.SubtypeId));
+                            if (vol <= 0) continue;
+                            free -= Move(inv, item, dst.I, free / vol, T("miejsce dla ", "room for ") + Ctx.ItemName(top)) * vol;
+                        }
                     }
-                }
+            }
 
-            // każda ruda wg listy po równo, nadmiar ponad 10% wraca
+            // każda ruda wg listy po równo
             foreach (var ore in order)
             {
                 double sum = amount(ore);
                 if (sum <= 0) continue;
                 double share = Math.Ceiling(sum / ins.Count);
+                bool fromStore = inStore(ore) >= 50;
+                // nadmiar w rafineriach (> 10%) — tylko gdy magazyn jest pusty; bez magazynu rafineria nie wciągnie go z powrotem
+                var extra = new Dictionary<MyInventory, double>();
+                if (!fromStore)
+                    foreach (var i in ins)
+                    {
+                        double over = (double)i.GetItemAmount(ore) - share;
+                        if (over > minMove(share) && over > share * 0.1) extra[i] = over;
+                    }
+                if (!fromStore && extra.Count == 0) continue;
                 foreach (var inv in ins)
                 {
                     if (budget <= 0) return;
                     double need = share - (double)inv.GetItemAmount(ore);
-                    if (need < -1 - share * 0.1)
+                    if (!hasSpace(inv) || need < minMove(share)) continue;
+                    if (fromStore)
                     {
-                        var item = inv.GetItems().FirstOrDefault(z => z.Content.TypeId == ore.TypeId && z.Content.SubtypeId == ore.SubtypeId);
-                        var dst = storage.FirstOrDefault(z => z.Fill < 0.99);
-                        if (dst != null && item.Amount > 0) Move(inv, item, dst.I, -need, T("nadmiar rudy", "ore excess"));
+                        foreach (var src in storage)
+                        {
+                            if (need <= 1 || budget <= 0) break;
+                            foreach (var item in src.I.GetItems().Where(z => z.Content.TypeId == ore.TypeId && z.Content.SubtypeId == ore.SubtypeId).ToList())
+                            {
+                                need -= Move(src.I, item, inv, need, T("równy podział rudy", "ore balancing"));
+                                if (need <= 1) break;
+                            }
+                        }
                         continue;
                     }
-                    if (!hasSpace(inv)) continue;
-                    // plugin wysyła żądania przez sieć: nie dosypuj po kilka kg (Isy na serwerze może)
-                    if (need < Math.Max(50, share * 0.05)) continue;
-                    foreach (var src in storage)
+                    foreach (var from in extra.Keys.ToList())
                     {
-                        if (need <= 1 || budget <= 0) break;
-                        foreach (var item in src.I.GetItems().Where(z => z.Content.TypeId == ore.TypeId && z.Content.SubtypeId == ore.SubtypeId).ToList())
-                        {
-                            need -= Move(src.I, item, inv, need, T("równy podział rudy", "ore balancing"));
-                            if (need <= 1) break;
-                        }
+                        if (need < 50 || budget <= 0) break;
+                        if (extra[from] < 50) continue;
+                        var item = from.GetItems().FirstOrDefault(z => z.Content.TypeId == ore.TypeId && z.Content.SubtypeId == ore.SubtypeId);
+                        if (item.Amount <= 0) continue;
+                        double a = Move(from, item, inv, Math.Min(need, extra[from]), T("równy podział rudy", "ore balancing"));
+                        need -= a; extra[from] -= a;
                     }
                 }
             }
@@ -902,6 +940,10 @@ namespace DaneHud
                 catch (Exception e) { Plugin.LogOnce("order", e); }
             }
         }
+
+        /// <summary>Objętość 1 kg / 1 sztuki w m³ (jak MyInventory.MaxVolume); 0 = nieznany przedmiot.</summary>
+        static double UnitVolume(MyDefinitionId id) =>
+            MyDefinitionManager.Static.TryGetPhysicalItemDefinition(id, out var d) && d != null ? d.Volume : 0;
 
         static List<MyDefinitionId> oreIds;
 
@@ -940,25 +982,19 @@ namespace DaneHud
         }
 
         /// <summary>
-        /// Uran jak u Isy (Ċ): reaktory nie pobierają same z konwejera; każdy ma mieć dokładnie ustawioną ilość —
-        /// brak dokładamy z magazynu, nadmiar wraca do kontenera sztabek; przy braku uranu wszystkie po równo (ten sam % celu).
-        /// Także reaktory zadokowanych statków. Po wstaniu z fotela albo po oddokowaniu reaktor znowu pobiera sam.
+        /// Uran bez skryptu PB: plugin tylko dokłada do ustawionej ilości. Reaktory dalej pobierają też same z konwejera,
+        /// więc nadmiaru nie zabiera (zaraz wróciłby). Gdy w magazynie nie ma uranu, reaktory z większym zapasem dzielą się
+        /// z tymi, którym brakuje. Także reaktory zadokowanych statków. Dokładnej ilości w bazie pilnuje skrypt PB.
         /// </summary>
         void Uranium(World w, MagazynCfg m, bool scriptOnBase = false)
         {
             // reaktorów bazy pilnuje skrypt PB (24/7) — plugin obsługuje tylko zadokowane statki
             var reactors = scriptOnBase ? w.Reactors.Where(r => w.DockedGrids.Contains(r.CubeGrid.EntityId)).ToList() : w.Reactors;
-            var now = new HashSet<long>(reactors.Select(r => r.EntityId));
-            foreach (var id in reactorOff.Where(x => !now.Contains(x)).ToList())
-            {
-                if (MyEntities.TryGetEntityById(id, out var e) && e is Ing.IMyReactor rr && !e.Closed && !rr.UseConveyorSystem)
-                    try { rr.UseConveyorSystem = true; } catch { }
-                reactorOff.Remove(id);
-            }
             if (reactors.Count == 0) return;
             var list = new List<KeyValuePair<MyCubeBlock, double>>();
             MyDefinitionId fuel = default(MyDefinitionId);
             double sumHave = 0, sumTarget = 0;
+            bool lacking = false;
             foreach (var r in reactors)
             {
                 var def = r.BlockDefinition as MyReactorDefinition;
@@ -966,34 +1002,24 @@ namespace DaneHud
                 fuel = def.FuelInfos[0].FuelId;
                 var inv = r.GetInventory(0) as MyInventory;
                 if (inv == null) continue;
-                if (r is Ing.IMyReactor ir && ir.UseConveyorSystem)
-                    try { ir.UseConveyorSystem = false; reactorOff.Add(r.EntityId); } catch { }
-                else reactorOff.Add(r.EntityId);
+                RestoreConveyor(r);
                 double target = r.CubeGrid.GridSizeEnum == MyCubeSize.Large ? m.UraniumLarge : m.UraniumSmall;
                 if (target <= 0) continue;
                 double have = (double)inv.GetItemAmount(fuel);
                 double tol = Math.Max(0.05, target * 0.01);
-                if (have > target + tol)
+                if (have < target - tol)
                 {
-                    // nadmiar do kontenera sztabek (bazy)
-                    var dst = w.Storage(ItemCat.Ingot).FirstOrDefault(x => x.Fill < 0.99);
-                    if (dst != null)
-                        foreach (var item in inv.GetItems().Where(x => x.Content.TypeId == fuel.TypeId && x.Content.SubtypeId == fuel.SubtypeId).ToList())
-                        {
-                            double ex = (double)inv.GetItemAmount(fuel) - target;
-                            if (ex <= 0.05) break;
-                            Move(inv, item, dst.I, ex, T("nadmiar paliwa reaktora", "reactor fuel excess"));
-                        }
-                }
-                else if (have < target - tol)
+                    lacking = true;
                     Fill(w.Storage(ItemCat.Ingot), inv, fuel, target - have, T("paliwo reaktora", "reactor fuel"));
+                }
                 have = (double)inv.GetItemAmount(fuel);
                 sumHave += have; sumTarget += target;
                 list.Add(new KeyValuePair<MyCubeBlock, double>(r, target));
             }
-            // za mało uranu dla wszystkich: wyrównaj (każdy ten sam % swojego celu)
-            if (sumTarget <= 0 || sumHave >= sumTarget * 0.999) return;
-            double ratio = sumHave / sumTarget;
+            // komuś brakuje, a w magazynie nie ma: reszta oddaje, co ma ponad cel; przy ogólnym braku każdy ten sam % celu
+            if (sumTarget <= 0 || !lacking) return;
+            if (w.Storage(ItemCat.Ingot).Sum(x => (double)x.I.GetItemAmount(fuel)) > 1) return;
+            double ratio = Math.Min(1, sumHave / sumTarget);
             foreach (var a in list)
             {
                 var ai = a.Key.GetInventory(0) as MyInventory;

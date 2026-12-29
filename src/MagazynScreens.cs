@@ -61,7 +61,7 @@ namespace DaneHud
 
             // --- rafinerie
             Check(x, y, T("Rafinerie: każda ruda po równo we wszystkich", "Refineries: every ore split equally"), m.Refineries, v => m.Refineries = v); y += row * 0.8f;
-            Label(x + 0.035f, y, T("Na czas pracy rafinerie nie pobierają rudy z konwejera; po wstaniu albo wyjściu ze świata pobierają znowu (po crashu gry — dopiero po następnym wstaniu).", "While running, refineries don't pull ore themselves; they do again when you stand up or leave the world (after a game crash: only after you next stand up)."), 0.62f); y += row * 0.8f;
+            Label(x + 0.035f, y, T("Rafinerie dalej same pobierają rudę konwejerem; Logistyka ustala kolejność i wyrównuje. Dokładny podział 24/7 robi skrypt PB (niżej).", "Refineries still pull ore themselves; Logistics sets the order and evens it out. The PB script (below) splits it exactly, 24/7."), 0.62f); y += row * 0.8f;
             Label(x + 0.035f, y, T("Kolejność rud:", "Ore order:"), 0.7f);
             string order = string.IsNullOrWhiteSpace(m.OrePriority) ? T("(brak — po równo wg ilości)", "(none — by amount)") : m.OrePriority;
             Button(x + 0.4f, y, order + "  ...", () => MyGuiSandbox.AddScreen(new OrePriorityScreen(m, () => RecreateControls(false))), 0.42f); y += row;
@@ -88,7 +88,7 @@ namespace DaneHud
             Check(x, y, T("Lód do generatorów H2/O2, wypełnienie %:", "Ice into H2/O2 generators, fill %:"), m.Ice, v => m.Ice = v);
             Number(x + 0.45f, y, 0.08f, m.IceFillPct, v => m.IceFillPct = (int)Math.Max(5, Math.Min(100, v)));
             Check(x + 0.58f, y, T("napełniaj butle", "fill bottles"), m.FillBottles, v => m.FillBottles = v); y += row;
-            Check(x, y, T("Uran do reaktorów: duże / małe:", "Uranium into reactors: large / small:"), m.Uranium, v => m.Uranium = v);
+            Check(x, y, T("Uran w reaktorach (min.): duże / małe:", "Reactor uranium (min.): large / small:"), m.Uranium, v => m.Uranium = v);
             Number(x + 0.45f, y, 0.08f, m.UraniumLarge, v => m.UraniumLarge = Math.Max(0, v));
             Number(x + 0.54f, y, 0.08f, m.UraniumSmall, v => m.UraniumSmall = Math.Max(0, v)); y += row;
             Check(x, y, T("Amunicja do broni (też statku), wypełnienie %:", "Ammo into weapons (docked too), fill %:"), m.AmmoWeapons, v => m.AmmoWeapons = v);

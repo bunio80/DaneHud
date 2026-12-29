@@ -108,10 +108,10 @@ This part takes over the work of a typical inventory script. It runs inside the 
 - **Special containers:** `Special` in the name. Custom Data always holds the full item list (mods too),
   where you type the wanted amounts.
 - **Refineries:** your ore order comes first, picked from a list of every ore in the game, mods included.
-  Every ore is split equally across all refineries. A full refinery makes room for the ore that matters.
+  Ore is spread evenly across the refineries. A full refinery makes room for the ore that matters.
 - **Ice** goes into H2/O2 generators, and **bottles** are refilled in tanks or generators.
-- **Uranium:** every reactor holds exactly the amount you set. Missing uranium is added, the excess goes back
-  to `Ingots`, and if there isn't enough for all of them it is split evenly.
+- **Uranium:** every reactor is topped up to at least the amount you set. When `Ingots` runs out, reactors with more
+  share it with those that are short.
 - **Ammo** goes into turrets and guns (WeaponCore blocks too), up to the fill level you set.
 - **Docked ships** are unloaded into the base containers, and their reactors, generators and weapons
   are refuelled and rearmed. Put `[No Sorting]` or `[No IIM]` in a connector's or grid's name to skip a ship.
@@ -121,7 +121,7 @@ This part takes over the work of a typical inventory script. It runs inside the 
   - It can learn new items: put `!learn` in an assembler's name.
   - Any item can be hidden from the HUD while its limit still works.
 - **Refineries and reactors 24/7 (optional):** one click installs a small programmable block script,
-  about 11,000 characters. It keeps the refineries balanced and the base reactors fuelled on the server
+  about 11,000 characters. It splits every ore exactly equally and keeps the exact amount of uranium in the base reactors, on the server
   while you are away, even on another Nexus server. The plugin updates the script by itself.
 
 The keywords and Custom Data formats are the same as those used by popular inventory scripts, so an existing
@@ -155,7 +155,8 @@ and `/data pl` and `/data en` switch the language.
 - Logistics runs **while you sit in the grid**. It moves items the way a player does in the terminal. The server
   still checks ownership and conveyor connections, and blocks without a conveyor link are listed on the HUD.
 - If another inventory script (PB) is running on the grid, Logistics waits and shows a warning, so the two don't fight.
-- While Logistics runs, refineries and managed reactors don't pull from conveyors themselves. They do again when you stand up or leave the world. After a game crash or a lost connection they stay that way until you next sit in that grid and stand up.
+- Without the PB script, Logistics never turns off a block's conveyor setting: refineries and reactors keep pulling by themselves, also when you leave, crash or lose the connection. Versions up to v32 could leave that setting off. Logistics turns it back on once per session, the next time you sit in that grid.
+- The PB script does turn it off for the base refineries and reactors, because it feeds them itself. If you remove the script, sit in the grid once with Logistics on, or turn the setting back on by hand.
 - Logistics only touches blocks you can access in the terminal.
 - Settings are stored in `Plugins\DaneHud.xml` in the game's data folder (by default `%AppData%\SpaceEngineers`).
 
@@ -246,10 +247,10 @@ Ta część przejmuje pracę typowego skryptu magazynowego. Działa w pluginie, 
 - **Kontenery specjalne:** `Special` w nazwie. W Custom Data jest zawsze pełna lista przedmiotów (także z modów),
   przy których wpisujesz chciane ilości.
 - **Rafinerie:** najpierw rudy w Twojej kolejności, wybranej z listy wszystkich rud w grze (także z modów).
-  Każda ruda jest dzielona po równo między wszystkie rafinerie. Pełna rafineria robi miejsce dla ważnej rudy.
+  Ruda jest rozkładana po równo między rafinerie. Pełna rafineria robi miejsce dla ważnej rudy.
 - **Lód** trafia do generatorów H2/O2, a **butle** są napełniane w zbiornikach albo generatorach.
-- **Uran:** każdy reaktor ma dokładnie ustawioną ilość. Brak jest dokładany, nadmiar wraca do `Ingots`,
-  a gdy uranu nie starcza dla wszystkich, jest dzielony po równo.
+- **Uran:** każdy reaktor dostaje co najmniej ustawioną ilość. Gdy w `Ingots` zabraknie uranu, reaktory z większym
+  zapasem dzielą się z tymi, którym brakuje.
 - **Amunicja** trafia do wieżyczek i dział (także bloków WeaponCore) do ustawionego wypełnienia.
 - **Zadokowane statki** są rozładowywane do kontenerów bazy, a ich reaktory, generatory i broń dostają paliwo,
   lód i amunicję. `[No Sorting]` albo `[No IIM]` w nazwie konektora lub grida wyklucza statek.
@@ -259,7 +260,7 @@ Ta część przejmuje pracę typowego skryptu magazynowego. Działa w pluginie, 
   - nauka nowych przedmiotów: wpisz `!learn` w nazwie montażowni;
   - każdy przedmiot można ukryć na HUD, a jego limit działa dalej.
 - **Rafinerie i reaktory 24/7 (opcjonalnie):** jednym kliknięciem wgrywasz mały skrypt do bloku programowalnego
-  (ok. 11 tys. znaków). Pilnuje rafinerii i paliwa w reaktorach bazy na serwerze, gdy Cię nie ma, także gdy
+  (ok. 11 tys. znaków). Dzieli każdą rudę dokładnie po równo i trzyma dokładną ilość uranu w reaktorach bazy, na serwerze, gdy Cię nie ma, także gdy
   jesteś na innym serwerze Nexus. Plugin sam aktualizuje skrypt.
 
 Słowa w nazwach kontenerów i format Custom Data są takie same jak w popularnych skryptach magazynowych,
@@ -285,7 +286,8 @@ a `/data pl` i `/data en` zmieniają język.
 - Logistyka działa, **gdy siedzisz w gridzie**. Przenosi przedmioty tak, jak gracz w terminalu. Serwer dalej
   sprawdza własność i połączenie konwejerem, a bloki bez połączenia są wypisane na HUD.
 - Jeśli na gridzie działa inny skrypt magazynowy (PB), Logistyka czeka i pokazuje ostrzeżenie, żeby się nie kłóciły.
-- Gdy Logistyka działa, rafinerie i obsługiwane reaktory nie pobierają same z konwejera. Pobierają znowu, gdy wstaniesz albo wyjdziesz ze świata. Po crashu gry albo zerwanym połączeniu zostają tak do następnego usiądnięcia w tym gridzie i wstania.
+- Bez skryptu PB Logistyka nigdy nie wyłącza blokom konwejera: rafinerie i reaktory dalej pobierają same, także po wyjściu, crashu i zerwanym połączeniu. Wersje do v32 mogły zostawić to ustawienie wyłączone. Logistyka włącza je z powrotem raz na sesję, gdy usiądziesz w tym gridzie.
+- Skrypt PB wyłącza je rafineriom i reaktorom bazy, bo sam je zaopatruje. Gdy go usuniesz, usiądź raz w gridzie z włączoną Logistyką albo włącz ustawienie ręcznie.
 - Logistyka rusza tylko bloki, do których masz dostęp w terminalu.
 - Ustawienia są zapisane w `Plugins\DaneHud.xml` w folderze danych gry (domyślnie `%AppData%\SpaceEngineers`).
 

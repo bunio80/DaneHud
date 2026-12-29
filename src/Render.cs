@@ -246,6 +246,7 @@ namespace DaneHud
             typeof(MyGuiScreenBase).GetField("m_drawMouseCursor", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.SetValue(this, false);
             EnabledBackgroundFade = false;
             CanHideOthers = false;
+            CanBeHidden = false;   // v32.1: inaczej gra po zamknięciu okna malowania (P) przywraca nakładkę zamiast HUD-u
             CloseButtonEnabled = false;
         }
 
