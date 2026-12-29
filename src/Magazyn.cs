@@ -334,10 +334,10 @@ namespace DaneHud
             if (before.Count > 0) outl.Add("");
             outl.Add("@" + SpecialHeader);
             outl.Add("");
-            outl.Add("- Normal: stores wanted amount, removes excess. Usage: item=100");
-            outl.Add("- Minimum: stores wanted amount, ignores excess. Usage: item=100M");
-            outl.Add("- Limiter: doesn't store items, only removes excess. Usage: item=100L");
-            outl.Add("- All: stores all items it can get until it's full. Usage: item=All");
+            outl.Add("- item=100   keep exactly 100: bring in what is missing, send the rest back to storage");
+            outl.Add("- item=100M  keep at least 100: bring in what is missing, leave any surplus here");
+            outl.Add("- item=100L  allow up to 100: never bring anything in, send the surplus back to storage");
+            outl.Add("- item=All   bring in everything available, as long as there is room");
             outl.Add("");
             var done = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var id in SpecialItems().Concat(extra))
@@ -351,6 +351,10 @@ namespace DaneHud
             if (after.Count > 0) outl.AddRange(after);
             return string.Join("\n", outl);
         }
+
+        /// <summary>v32.2: sam inny opis trybów (linie "- ") to nie powód do zapisu - inaczej dwa programy nadpisywałyby się w kółko.</summary>
+        static string WithoutHelp(string cd) =>
+            string.Join("\n", cd.Replace("\r", "").Split('\n').Where(l => !l.StartsWith("- ")));
 
         void Specials(World w, MagazynCfg m)
         {
@@ -367,7 +371,7 @@ namespace DaneHud
                         var inside = sp.Inv.I.GetItems().Select(x => new MyDefinitionId(x.Content.TypeId, x.Content.SubtypeId)).ToList();
                         string cd = tb.CustomData ?? "";
                         string nd = SpecialData(cd, inside);
-                        if (nd != cd.Replace("\r", ""))
+                        if (WithoutHelp(nd) != WithoutHelp(cd))
                         {
                             tb.CustomData = nd;
                             if (!sp.HasHeader) Note(T("lista w CustomData: ", "CustomData list: ") + sp.Inv.Name);
