@@ -127,7 +127,7 @@ namespace DaneHud
             float lh = LineH(w);
             float width = Clamp(w.Width, 0.05f, 1.2f);
 
-            bool title = w.ShowTitle && !string.IsNullOrEmpty(w.Title);
+            bool title = w.ShowTitle && !string.IsNullOrEmpty(w.Title) && !Plugin.Standing;   // v36: stojąc — sam wskaźnik
             float height = (title ? lh * 1.35f : 0f);
             foreach (var r in rows) height += RowH(r, lh);
             height += Pad * 2;
@@ -200,8 +200,15 @@ namespace DaneHud
                         int n = cols.Length;
                         if (n == 0) break;
                         float firstW = n > 1 ? width * (r.First > 0 ? r.First : 0.16f) : width;
-                        Text(font, Fit(font, cols[0] ?? "", scale, firstW), new Vector2(x, y), scale, r.LeftColor,
-                            MyGuiDrawAlignEnum.HORISONTAL_LEFT_AND_VERTICAL_TOP, false, firstW);
+                        float px = 0f;
+                        if (!string.IsNullOrEmpty(r.Prefix))
+                        {
+                            // v87: symbol aktywnej rudy we własnym kolorze, reszta 1. kolumny za nim
+                            try { px = MyGuiManager.MeasureString(font, r.Prefix, scale).X; } catch { px = 0f; }
+                            Text(font, r.Prefix, new Vector2(x, y), scale, r.PrefixColor, MyGuiDrawAlignEnum.HORISONTAL_LEFT_AND_VERTICAL_TOP, false, firstW);
+                        }
+                        Text(font, Fit(font, cols[0] ?? "", scale, Math.Max(0.01f, firstW - px)), new Vector2(x + px, y), scale, r.LeftColor,
+                            MyGuiDrawAlignEnum.HORISONTAL_LEFT_AND_VERTICAL_TOP, false, firstW - px);
                         float colW = n > 1 ? (width - firstW) / (n - 1) : 0f;
                         for (int ci = 1; ci < n; ci++)
                         {
@@ -246,7 +253,7 @@ namespace DaneHud
             typeof(MyGuiScreenBase).GetField("m_drawMouseCursor", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.SetValue(this, false);
             EnabledBackgroundFade = false;
             CanHideOthers = false;
-            CanBeHidden = false;   // v32.1: inaczej gra po zamknięciu okna malowania (P) przywraca nakładkę zamiast HUD-u
+            CanBeHidden = false;   // v91: inaczej gra po oknie malowania (P) przywraca nakładkę zamiast HUD
             CloseButtonEnabled = false;
         }
 
@@ -257,7 +264,7 @@ namespace DaneHud
             try
             {
                 var cfg = Plugin.Cfg;
-                if (cfg == null || !cfg.Visible || !Plugin.Seated) return true;
+                if (cfg == null || !cfg.Visible || !(Plugin.Seated || Plugin.Standing)) return true;
                 if (!MyHud.IsVisible) return true;
                 if (MyAPIGateway.Gui != null && MyAPIGateway.Gui.IsCursorVisible) return true;
                 var shown = Plugin.Shown;

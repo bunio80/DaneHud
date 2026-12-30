@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Globalization;
 
 namespace DaneHud
@@ -96,6 +96,21 @@ namespace DaneHud
             if (h > 0) return $"{h}h {m}m";
             if (m > 0) return $"{m}m {s}s";
             return $"{s}s";
+        }
+
+        /// <summary>v62: liczba wpisana przez gracza: 2000, 300k, 1.5M, 20t (t = 1000 kg); puste = 0.</summary>
+        public static bool TryParseAmount(string s, out double v)
+        {
+            v = 0;
+            s = (s ?? "").Trim().Replace(" ", "").Replace(',', '.');
+            if (s.Length == 0) return true;
+            double mul = 1;
+            char c = char.ToLowerInvariant(s[s.Length - 1]);
+            if (c == 'k' || c == 't') mul = 1e3; else if (c == 'm') mul = 1e6; else if (c == 'g') mul = 1e9;
+            if (mul != 1) s = s.Substring(0, s.Length - 1);
+            if (!double.TryParse(s, NumberStyles.Float, Inv, out v)) return false;
+            v = Math.Max(0, v * mul);
+            return true;
         }
 
         public static string Symbol(string ore)

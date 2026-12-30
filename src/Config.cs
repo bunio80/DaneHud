@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -43,6 +43,7 @@ namespace DaneHud
         Magazyn,         // stan modułu Magazyn (zamiast Isy)
         RefineryCalc,    // kalkulator rafinerii: ile sztabek i w jakim czasie z podanej ilości rudy
         ProductionCalc,  // kalkulator produkcji: braki z autocraftingu » sztabki » ruda » czas rafinerii
+        LogisticsLight,  // v36: jedna linia „Logistyka: działa / nie działa”; jedyny element widoczny, gdy stoisz w zasięgu
     }
 
     public enum ItemCat { Ore, Ingot, Component, Ammo, Tool, Bottle, Consumable, Other, All }
@@ -67,6 +68,12 @@ namespace DaneHud
         public bool OnlyCargo = false;    // listy: liczyć tylko kontenery
         public List<string> HiddenKinds = new List<string>();   // kalkulator rafinerii: ukryte rodzaje rafinerii (Id definicji)
         public bool FromStock = false;    // kalkulator rafinerii: liczyć rudę, która jest na gridzie
+        public bool CalcNoOne = false;    // v61: kalkulator rafinerii — bez kolumn „1x” (jedna rafineria)
+        public bool CalcNoAll = false;    // v61: bez kolumn „Nx” (wszystkie)
+        public bool CalcPerHour = false;  // v61: kolumna „na 1 h” — sztabki na godzinę ze wszystkich rafinerii
+        public bool CalcActive = true;    // v87: symbol rudy, którą rafinerie teraz przerabiają, w osobnym kolorze
+        public string ActiveColor = "";   // v87: kolor tego symbolu (puste = błękitny)
+        public bool CalcNoBonus = false;  // v87: bez wiersza „bonus serwera” pod nagłówkiem
         public bool FromPlugin = false;   // autocrafting: limity z Magazynu (pluginu) zamiast z LCD Isy
 
         // --- wersja 2: polecenia z Automatic LCDs 2
@@ -120,7 +127,7 @@ namespace DaneHud
             ElementKind.Header, ElementKind.Blank, ElementKind.Items, ElementKind.CargoBar, ElementKind.Tank, ElementKind.Amount,
             ElementKind.PowerSummary, ElementKind.PowerTime, ElementKind.PowerDetails, ElementKind.PowerBalance, ElementKind.PowerUsed,
             ElementKind.Charge, ElementKind.HydrogenBalance, ElementKind.Oxygen, ElementKind.Thrust, ElementKind.Ship, ElementKind.Docked,
-            ElementKind.Refineries, ElementKind.RefineryCalc, ElementKind.ProductionCalc, ElementKind.Queue, ElementKind.Autocrafting, ElementKind.Magazyn, ElementKind.Working, ElementKind.Count, ElementKind.Damage,
+            ElementKind.Refineries, ElementKind.RefineryCalc, ElementKind.ProductionCalc, ElementKind.Queue, ElementKind.Autocrafting, ElementKind.Magazyn, ElementKind.LogisticsLight, ElementKind.Working, ElementKind.Count, ElementKind.Damage,
             ElementKind.Details, ElementKind.CustomData, ElementKind.Property, ElementKind.LcdText, ElementKind.Clock, ElementKind.Distance,
         };
 
@@ -158,6 +165,7 @@ namespace DaneHud
                 case ElementKind.Property: return L.T("Opcja bloku (Prop)", "Block property (Prop)");
                 case ElementKind.Queue: return L.T("Kolejka montażowni", "Assembler queue");
                 case ElementKind.Magazyn: return L.T("Logistyka: stan i ostatnie ruchy", "Logistics: status and recent moves");
+                case ElementKind.LogisticsLight: return L.T("Logistyka: wskaźnik (działa / nie; widać też, gdy stoisz)", "Logistics: indicator (on / off; shown while standing too)");
                 case ElementKind.RefineryCalc: return L.T("Rafinerie: kalkulator (ruda » sztabki, czas)", "Refineries: calculator (ore » ingots, time)");
                 case ElementKind.ProductionCalc: return L.T("Kalkulator produkcji (autocrafting » sztabki » ruda)", "Production calculator (autocrafting » ingots » ore)");
             }
@@ -241,6 +249,9 @@ namespace DaneHud
         public string WarnColor = "FF4040";
         public string BgColor = "000000";
         public List<ElementCfg> Elements = new List<ElementCfg>();
+        /// <summary>v38: dane okna z innego grida (np. baza alta w zasiegu); 0 / "" = grid, w ktorym siedzisz.</summary>
+        public long SourceGridId = 0;
+        public string SourceGridName = "";
 
         internal static readonly string[] FontIds = { "White", "Debug", "Monospace" };
         internal static string[] FontNames => new[] { L.T("Zwykła", "Normal"), L.T("Z cieniem", "Shadow"), L.T("Stała szerokość", "Monospace") };
@@ -372,26 +383,37 @@ namespace DaneHud
     public class MagazynCfg
     {
         public bool Enabled = false;
-        public bool Sort = true;            // sortowanie do kontenerów Ores/Ingots/Components/Tools/Ammo/Bottles
+        public bool Sort = true;            // sortowanie do kontenerów Ores/Ingots/Components/Tools/Ammo/Bottles/Food
         public bool Refineries = true;      // równy podział rudy w rafineriach
         public bool Ice = true;             // lód do generatorów H2/O2
         public bool FillBottles = true;     // jak u Isy: niepełne butle do zbiornika / generatora, pełne do kontenera Bottles
         public bool Docked = true;          // jak u Isy: sortuj też z gridów zadokowanych konektorem (bez [No Sorting] / [No IIM])
+        public bool DockedStations = true;  // v39: przy Docked także z połączonych stacji (gridy statyczne = inne bazy)
+        /// <summary>v39: ta baza jest poboczna — grid główny; gdy połączona z nim konektorem, jej Logistyka czeka. 0 / "" = samodzielna albo główna.</summary>
+        public long MainGridId = 0;
+        public string MainGridName = "";
         public bool Uranium = true;         // uran do reaktorów
         public bool Autocraft = false;      // autocrafting wg limitów
         public bool Specials = true;        // kontenery specjalne (Special w nazwie, zawartość w CustomData jak u Isy)
         public string SpecialKw = "Special";
         public bool SpecialSteal = true;    // specjalny o wyższym priorytecie może brać z niższego
         public string LearnKw = "!learn", LearnManyKw = "!learnMany";   // nauka autocraftingu jak u Isy
-        public string OreKw = "Ores", IngotKw = "Ingots", ComponentKw = "Components", ToolKw = "Tools", AmmoKw = "Ammo", BottleKw = "Bottles";
+        public string OreKw = "Ores", IngotKw = "Ingots", ComponentKw = "Components", ToolKw = "Tools", AmmoKw = "Ammo", BottleKw = "Bottles", FoodKw = "Food";
         public string LockedKw = "Locked, Hidden, [No Sorting], [No IIM], !manual, Control Station, Control Seat, Safe Zone";
         public string OrePriority = "Stone, Platinum";   // te rudy najpierw (jak fixedRefiningList u Isy)
+        public string OreTargets = "";      // v62: zlecenia: ile kg rudy przetopić (po kolei wg kolejki): "Cobalt=62000, Gold=750000"
+        public int OreJobId = 0;
+        public string OreTargetRatios = "";  // v66: rudy w trybie „dorobić”: ile kg sztabek z 1 kg rudy ("Gold=0.027"); w OreTargets jest wtedy ruda
+        public string OreTargetIngots = "";  // v62: rudy, dla których ilość = cel sztabek w bazie (a nie kg rudy do przetopienia)            // v62: zmiana = skrypt PB liczy zlecenia od nowa
         public int IceFillPct = 50;         // ile % objętości generatora wypełnić lodem
         public double UraniumLarge = 200, UraniumSmall = 50;
         public bool FillLevel = true;       // jak showFillLevel u Isy: „(73.4%)” w nazwach kontenerów typowych i specjalnych
         public bool AmmoWeapons = true;     // amunicja do broni (bazy i zadokowanych statków)
         public int AmmoFillPct = 50;        // ile % objętości broni wypełnić amunicją
         public int MovesPerSecond = 8;     // ile przeniesień na sekundę (mniej = mniejszy ruch w sieci)
+        public int RefillPct = 50;         // v87: skrypt PB dosypuje rafinerii rudę, gdy jej wejście spadnie poniżej tylu %
+        public int ScriptTempo = 1;        // v87: skrypt PB pracuje co N-te wywołanie (1 = normalnie, więcej = lżej dla serwera)
+        public bool PluginIngots = false;  // v87: plugin też zabiera sztabki z wyjść rafinerii, gdy bazę obsługuje skrypt PB (pomiar uzysku wtedy zaniżony)
         public List<Quota> Quotas = new List<Quota>();
         public List<string> AutoOrder = new List<string>();   // własna kolejność autocraftingu (puste = alfabetycznie)
 
@@ -408,6 +430,11 @@ namespace DaneHud
     {
         public int Language = 0;               // 0 = polski, 1 = English
         public bool Visible = true;            // wszystkie okna (/data ukryj, /data pokaz)
+        /// <summary>v35: Logistyka działa też, gdy nie siedzisz, a grid z włączoną Logistyką jest w tej odległości (km). 0 = tylko w kokpicie.</summary>
+        public double LogisticsRangeKm = 0;
+        public List<string> Hotkeys = new List<string>();
+        public List<string> SavedColors = new List<string>();   // v61: zapamiętane kolory (hex), wspólne dla wszystkich okien
+        public int BonusSpeedPct = 0, BonusYieldPct = 0;   // v87: bonus serwera wpisany ręcznie (wszystkie bazy), gdy skrypt PB go jeszcze nie zmierzył
         public bool LiveInventory = true;      // "wirtualny terminal": serwer przysyła zawartość ładowni na bieżąco
         public bool PerGrid = true;            // osobne okna dla każdego grida
         public bool Initialized = false;
@@ -494,6 +521,15 @@ namespace DaneHud
             return byName;
         }
 
+        /// <summary>v45: jak FindProfile, ale bez przepisywania Id (do budowy listy w menu).</summary>
+        public GridProfile FindProfileNoFix(long gridId, string gridName)
+        {
+            foreach (var g in Grids) if (g.GridId == gridId && gridId != 0) return g;
+            if (string.IsNullOrEmpty(gridName)) return null;
+            foreach (var g in Grids) if (string.Equals(g.GridName, gridName, StringComparison.Ordinal)) return g;
+            return null;
+        }
+
         public GridProfile CreateProfile(long gridId, string gridName)
         {
             var g = new GridProfile { GridId = gridId, GridName = gridName ?? "" };
@@ -542,13 +578,25 @@ namespace DaneHud
             try
             {
                 if (File.Exists(FilePath))
-                    using (var f = File.OpenRead(FilePath))
+                {
+                    // elementy okien, których ta wersja nie zna (plik z innej wydanej wersji), pomijamy — bez tego nie wczytałoby się nic
+                    var doc = new System.Xml.XmlDocument();
+                    using (var f = File.OpenRead(FilePath)) doc.Load(f);
+                    foreach (System.Xml.XmlNode n in doc.SelectNodes("//ElementCfg/Kind").Cast<System.Xml.XmlNode>().ToList())
+                        if (!Enum.IsDefined(typeof(ElementKind), n.InnerText)) n.ParentNode.ParentNode.RemoveChild(n.ParentNode);
+                    using (var r = new System.Xml.XmlNodeReader(doc))
                     {
-                        var c = (Config)new XmlSerializer(typeof(Config)).Deserialize(f);
+                        var c = (Config)new XmlSerializer(typeof(Config)).Deserialize(r);
                         if (c != null) { c.Fix(); return c; }
                     }
+                }
             }
-            catch (Exception e) { MyLog.Default.WriteLine("DaneHud: config load failed: " + e.Message); }
+            catch (Exception e)
+            {
+                MyLog.Default.WriteLine("DaneHud: config load failed: " + e.Message);
+                // nie nadpisz ustawień, których nie udało się wczytać
+                try { File.Copy(FilePath, FilePath + ".unreadable", true); } catch { }
+            }
             var fresh = new Config();
             fresh.Fix();
             return fresh;

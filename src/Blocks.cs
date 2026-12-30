@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -287,6 +287,7 @@ namespace DaneHud
         {
             var s = new ShipInfo();
             var c = Controller;
+            if (c == null) return s;   // v38: grid bez kokpitu (np. baza alta)
             Vector3D vel = Vector3D.Zero;
             try { vel = c.GetShipVelocities().LinearVelocity; s.Speed = vel.Length(); } catch { }
             var now = DateTime.UtcNow;

@@ -1,5 +1,6 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Sandbox.Definitions;
@@ -42,6 +43,10 @@ namespace DaneHud
 
         public Ing.IMyShipController Controller;
         public IMyCubeGrid Grid;
+        /// <summary>v38: profil grida (limity autocraftingu Logistyki); null = brak.</summary>
+        public GridProfile Profile;
+        /// <summary>v38: dane z innego grida niz ten, w ktorym siedzisz (tylko bloki z dostepem).</summary>
+        public bool Remote;
         public readonly List<IMyCubeGrid> Grids = new List<IMyCubeGrid>();
         public readonly List<MyCubeBlock> Blocks = new List<MyCubeBlock>();
         public readonly HashSet<long> BlockIds = new HashSet<long>();
@@ -56,6 +61,12 @@ namespace DaneHud
             var grid = (ctrl as IMyCubeBlock)?.CubeGrid;
             if (ctrl == null || grid == null) return null;
 
+            return ForGrid(grid, ctrl);
+        }
+
+        /// <summary>Stan grida (z podgridami mechanicznymi); kontroler może być null (tryb „w pobliżu”).</summary>
+        public static Ctx ForGrid(IMyCubeGrid grid, Ing.IMyShipController ctrl)
+        {
             var c = new Ctx { Controller = ctrl, Grid = grid };
             try { MyAPIGateway.GridGroups.GetGroup(grid, GridLinkTypeEnum.Mechanical, c.Grids); } catch { }
             if (c.Grids.Count == 0) c.Grids.Add(grid);
@@ -73,6 +84,142 @@ namespace DaneHud
             return c;
         }
 
+        static DateTime nameScan;
+        static readonly Dictionary<long, long> nameHits = new Dictionary<long, long>();   // profil (stare Id) » znaleziony grid
+
+        /// <summary>
+        /// v35: najbliższy grid z włączoną Logistyką w zasięgu (metry) od gracza — gdy nie siedzisz w gridzie.
+        /// Profil po Id grida; gdy grida o tym Id nie ma (np. wklejony na nowo), co 10 s szuka po nazwie w zasięgu.
+        /// </summary>
+        public static Ctx CollectNear(double meters, Config cfg, out GridProfile profile)
+        {
+            profile = null;
+            if (meters <= 0 || cfg?.Grids == null) return null;
+            var me = MyAPIGateway.Session?.Player;
+            if (me == null) return null;
+            var pos = me.GetPosition();
+            IMyCubeGrid best = null;
+            double bestD = meters;
+            bool rescan = (DateTime.UtcNow - nameScan).TotalSeconds > 10;
+            List<VRage.ModAPI.IMyEntity> near = null;
+            foreach (var p in cfg.Grids)
+            {
+                if (p?.Magazyn == null || !p.Magazyn.Enabled) continue;
+                IMyCubeGrid g = null;
+                if (p.GridId != 0 && MyAPIGateway.Entities.TryGetEntityById(p.GridId, out var e)) g = e as IMyCubeGrid;
+                if (g == null && nameHits.TryGetValue(p.GridId, out var hid) && MyAPIGateway.Entities.TryGetEntityById(hid, out var he)) g = he as IMyCubeGrid;
+                if (g == null && rescan && !string.IsNullOrEmpty(p.GridName))
+                {
+                    if (near == null)
+                    {
+                        var sphere = new BoundingSphereD(pos, meters);
+                        near = MyAPIGateway.Entities.GetEntitiesInSphere(ref sphere);
+                    }
+                    g = near.OfType<IMyCubeGrid>().FirstOrDefault(x => string.Equals(x.CustomName, p.GridName, StringComparison.Ordinal));
+                    if (g != null) nameHits[p.GridId] = g.EntityId;
+                }
+                if (g == null || g.Closed) continue;
+                double dist = g.WorldAABB.Distance(pos);
+                if (dist <= bestD) { bestD = dist; best = g; profile = p; }
+            }
+            if (rescan) nameScan = DateTime.UtcNow;
+            return best == null ? null : ForGrid(best, null);
+        }
+
+        // ------------------------------------------------------------------ v38: dane z innego grida
+
+        static readonly Dictionary<long, long> remoteHits = new Dictionary<long, long>();   // zapisane Id » znaleziony grid (po nazwie)
+        static DateTime remoteScan;
+
+        /// <summary>
+        /// v38: grid wskazany w oknie (Id, a gdy go nie ma — po nazwie co 10 s wśród gridów znanych grze).
+        /// Tylko bloki, do których masz dostęp (jak w terminalu): własne, frakcji albo udostępnione wszystkim.
+        /// </summary>
+        public static Ctx ForRemote(long id, string name, Config cfg)
+        {
+            IMyCubeGrid g = null;
+            if (id != 0 && MyAPIGateway.Entities.TryGetEntityById(id, out var e)) g = e as IMyCubeGrid;
+            if (g == null && remoteHits.TryGetValue(id, out var hid) && MyAPIGateway.Entities.TryGetEntityById(hid, out var he)) g = he as IMyCubeGrid;
+            if (g == null && !string.IsNullOrEmpty(name) && (DateTime.UtcNow - remoteScan).TotalSeconds > 10)
+            {
+                remoteScan = DateTime.UtcNow;
+                var all = new HashSet<VRage.ModAPI.IMyEntity>();
+                MyAPIGateway.Entities.GetEntities(all, x => x is IMyCubeGrid cg && string.Equals(cg.CustomName, name, StringComparison.Ordinal));
+                var me = MyAPIGateway.Session?.Player?.GetPosition() ?? Vector3D.Zero;
+                g = all.OfType<IMyCubeGrid>().OrderBy(x => x.WorldAABB.Distance(me)).FirstOrDefault();
+                if (g != null) remoteHits[id] = g.EntityId;
+            }
+            if (g == null || g.Closed) return null;
+            var c = ForGrid(g, null);
+            long who = MyAPIGateway.Session?.Player?.IdentityId ?? 0;
+            if (who != 0)
+            {
+                c.Blocks.RemoveAll(b => b is Sandbox.ModAPI.IMyTerminalBlock tb && !SafeAccess(tb, who));
+                c.BlockIds.Clear();
+                foreach (var b in c.Blocks) c.BlockIds.Add(b.EntityId);
+            }
+            c.Remote = true;
+            // kontroler grida (kokpit / zdalne sterowanie) do elementow „statek” i „ciag”; glowny kokpit pierwszy
+            c.Controller = c.Blocks.OfType<Ing.IMyShipController>().OrderByDescending(x => x.IsMainCockpit).FirstOrDefault(x => ((MyCubeBlock)x).IsFunctional);
+            c.Profile = cfg?.FindProfile(g.EntityId, g.CustomName ?? "");
+            return c;
+        }
+
+        static bool SafeAccess(Sandbox.ModAPI.IMyTerminalBlock tb, long who)
+        {
+            try { return tb.HasPlayerAccess(who); } catch { return true; }
+        }
+
+        internal sealed class GridEntry
+        {
+            public long Id;
+            public string Name;
+            public double Dist;
+            public int Blocks;
+            public bool Static;
+        }
+
+        /// <summary>
+        /// v38: gridy znane grze (w zasięgu synchronizacji serwera), z co najmniej jednym blokiem, do którego masz dostęp.
+        /// Z każdej grupy mechanicznej (rotory, tłoki) tylko największy grid. Od najbliższego.
+        /// </summary>
+        public static List<GridEntry> FindGrids(double meters)
+        {
+            var res = new List<GridEntry>();
+            var me = MyAPIGateway.Session?.Player;
+            if (me == null) return res;
+            var pos = me.GetPosition();
+            long who = me.IdentityId;
+            var all = new HashSet<VRage.ModAPI.IMyEntity>();
+            MyAPIGateway.Entities.GetEntities(all, x => x is IMyCubeGrid);
+            var seen = new HashSet<long>();
+            foreach (var g in all.OfType<IMyCubeGrid>().OrderByDescending(x => ((MyCubeGrid)x).BlocksCount))
+            {
+                if (g.Closed || seen.Contains(g.EntityId)) continue;
+                var group = new List<IMyCubeGrid>();
+                try { MyAPIGateway.GridGroups.GetGroup(g, GridLinkTypeEnum.Mechanical, group); } catch { }
+                foreach (var x in group) seen.Add(x.EntityId);
+                seen.Add(g.EntityId);
+                double d = g.WorldAABB.Distance(pos);
+                if (meters > 0 && d > meters) continue;
+                int access = 0;
+                foreach (var b in ((MyCubeGrid)g).GetFatBlocks())
+                    if (b is Sandbox.ModAPI.IMyTerminalBlock tb && SafeAccess(tb, who)) { access++; if (access > 0) break; }
+                if (access == 0) continue;
+                res.Add(new GridEntry { Id = g.EntityId, Name = g.CustomName ?? "?", Dist = d, Blocks = ((MyCubeGrid)g).BlocksCount, Static = g.IsStatic });
+            }
+            return res.OrderBy(x => x.Dist).ToList();
+        }
+
+        /// <summary>Blok do „wirtualnego terminala”, gdy nie siedzisz: kontener (albo inny blok terminala) tego grida.</summary>
+        public long TerminalEntityId()
+        {
+            if (Controller != null) return ((MyCubeBlock)Controller).EntityId;
+            var cargo = Blocks.FirstOrDefault(b => b is Ing.IMyCargoContainer && b.IsFunctional)
+                     ?? Blocks.FirstOrDefault(b => b is Sandbox.ModAPI.IMyTerminalBlock && b.IsFunctional);
+            return cargo?.EntityId ?? 0;
+        }
+
         // ------------------------------------------------------------------ przedmioty
 
         static readonly Dictionary<MyDefinitionId, ItemCat> catCache = new Dictionary<MyDefinitionId, ItemCat>();
@@ -84,6 +231,9 @@ namespace DaneHud
             if (c != ItemCat.Other) return c;
             if (catCache.TryGetValue(id, out var k)) return k;
             k = ItemCat.Other;
+            // v33: ziarno i algi mają w grze typ PhysicalObject, a to składniki jedzenia
+            if (id.TypeId.ToString() == "MyObjectBuilder_PhysicalObject" && (id.SubtypeName == "Grain" || id.SubtypeName == "Algae"))
+                return catCache[id] = ItemCat.Consumable;
             try
             {
                 var def = MyDefinitionManager.Static.GetPhysicalItemDefinition(id);
@@ -114,8 +264,38 @@ namespace DaneHud
 
         static readonly Dictionary<MyDefinitionId, string> nameCache = new Dictionary<MyDefinitionId, string>();
 
+        // v80: zbiór wszystkich przedmiotów znanych grze. Dla nieistniejącego id (np. z usuniętego modu)
+        // GetPhysicalItemDefinition oddaje cudzą definicję (było: ShieldComponent jako „S-10 Pistol Magazine”).
+        static HashSet<MyDefinitionId> knownItems;
+        static int knownCount = -1;
+
+        /// <summary>Czy gra zna ten przedmiot (definicja jest wczytana). Limity z !learn to istniejące przedmioty, więc przechodzą.</summary>
+        internal static bool ItemExists(MyDefinitionId id)
+        {
+            try
+            {
+                if (MyDefinitionManager.Static == null) return true;   // definicje jeszcze nie wczytane — nie ukrywaj niczego
+                var defs = MyDefinitionManager.Static.GetPhysicalItemDefinitions();
+                int cnt = defs.Count;
+                if (cnt == 0) return true;
+                if (knownItems == null || cnt != knownCount)
+                {
+                    var set = new HashSet<MyDefinitionId>();
+                    foreach (var d in defs) if (d != null) set.Add(d.Id);
+                    knownItems = set;
+                    knownCount = cnt;
+                    nameCache.Clear();
+                }
+                return knownItems.Contains(id);
+            }
+            catch { return true; }
+        }
+
+        internal static bool ItemExists(string key) => !MyDefinitionId.TryParse(key, out var id) || ItemExists(id);
+
         internal static string ItemName(MyDefinitionId id)
         {
+            if (!ItemExists(id)) return id.SubtypeName + L.T(" (usunięty mod)", " (removed mod)");
             if (nameCache.TryGetValue(id, out var n)) return n;
             try
             {
@@ -128,7 +308,7 @@ namespace DaneHud
             return n;
         }
 
-        static Dictionary<string, ItemAmount> CountItems(IEnumerable<MyCubeBlock> blocks)
+        internal static Dictionary<string, ItemAmount> CountItems(IEnumerable<MyCubeBlock> blocks)
         {
             var res = new Dictionary<string, ItemAmount>();
             foreach (var b in blocks)
@@ -244,9 +424,12 @@ namespace DaneHud
             public double IonCur, IonMax; public int Ions;
             public double AtmoCur, AtmoMax; public int Atmos;
             public double ElecThrOtherCur, ElecThrOtherMax; public int ElecThrOthers;
+            public double WeapCur, WeapMax; public int Weapons;               // v79: broń na prąd (WeaponCore + vanilla)
             public double OtherLoad;                                          // reszta odbiorników prądu
 
             public double UraniumKg, ReactorFuelRate;                         // kg, kg/s
+            public double FuelBaseKg;                                         // v40: paliwo reaktorów w całej bazie (reaktory + ładownie)
+            public MyDefinitionId FuelId; public bool HasFuel;
 
             public double GenH2Cur, GenH2Max; public int Generators;          // generatory O2/H2 (lód)
             public double ThrH2Cur, ThrH2Max; public int H2Thrusters;
@@ -261,6 +444,7 @@ namespace DaneHud
         PowerInfo ComputePower()
         {
             var p = new PowerInfo();
+            WcApi.Ensure();
             foreach (var b in Blocks)
             {
                 if (!b.IsFunctional) continue;
@@ -307,6 +491,15 @@ namespace DaneHud
                 // odbiorcy
                 var sink = b.Components.Get<MyResourceSinkComponent>();
                 if (sink == null || b is Ing.IMyBatteryBlock) continue;
+                // v79: broń osobno od reszty odbiorników; maks. z WeaponCore (MaxPower + IdlePower)
+                if ((WcApi.IsWeapon(b) || b is Ing.IMyUserControllableGun) && sink.AcceptedResources.Contains(Elec))
+                {
+                    double cur = sink.CurrentInputByType(Elec);
+                    double max = WcApi.MaxPower(b.BlockDefinition.Id);
+                    if (max <= 0) max = sink.MaxRequiredInputByType(Elec);
+                    p.Weapons++; p.WeapCur += cur; p.WeapMax += Math.Max(max, cur);
+                    continue;
+                }
                 if (b is Ing.IMyThrust)
                 {
                     var td = b.BlockDefinition as MyThrustDefinition;
@@ -334,6 +527,11 @@ namespace DaneHud
                 if (sink.AcceptedResources.Contains(Elec))
                     p.OtherLoad += sink.CurrentInputByType(Elec);
             }
+            // v40: paliwo w całej bazie — skrypt i tak dorzuca je do reaktorów
+            if (p.HasFuel)
+                foreach (var b in Blocks)
+                    for (int i = 0; i < b.InventoryCount; i++)
+                        try { var inv = b.GetInventory(i); if (inv != null) p.FuelBaseKg += (double)(float)inv.GetItemAmount(p.FuelId); } catch { }
             return p;
         }
 
@@ -352,6 +550,7 @@ namespace DaneHud
                 var fi = def.FuelInfos[0];
                 var inv = b.GetInventory(0);
                 if (inv != null) p.UraniumKg += (double)(float)inv.GetItemAmount(fi.FuelId);
+                if (!p.HasFuel) { p.FuelId = fi.FuelId; p.HasFuel = true; }
                 if (def.MaxPowerOutput > 0) p.ReactorFuelRate += curMw / def.MaxPowerOutput * fi.ConsumptionPerSecond_Items;
             }
             catch { }
@@ -375,6 +574,7 @@ namespace DaneHud
         ThrustInfo ComputeThrust()
         {
             var t = new ThrustInfo();
+            if (Controller == null) return t;   // v38: grid bez kokpitu
             var m = Controller.WorldMatrix;
             var axes = new[] { m.Forward, m.Backward, m.Up, m.Down, m.Left, m.Right };
             foreach (var b in Blocks)
@@ -518,6 +718,62 @@ namespace DaneHud
             /// <summary>Uzysk wszystkich razem (ruda dzielona wg prędkości, żeby skończyły równo).</summary>
             public double AllYield => SumSpeed > 0 ? SumSpeedYield / SumSpeed : Yield;
             public List<RefineryCalcOre> Ores = new List<RefineryCalcOre>();
+            /// <summary>v87: bonus serwera wliczony w liczby wyżej (1 = brak); źródło: 0 brak, 1 zmierzony przez skrypt PB, 2 wpisany ręcznie.</summary>
+            public double BonusSpeed = 1, BonusYield = 1;
+            public int BonusSrc;
+            public string Subtype = "";
+        }
+
+        // v87: zmierzona przez skrypt PB prędkość i uzysk rafinerii (linie BON|typ|x|uzysk|s) — typ rafinerii -> [x, uzysk]
+        static string bonCd;
+        static Dictionary<string, double[]> bonCache = new Dictionary<string, double[]>(StringComparer.OrdinalIgnoreCase);
+        static Dictionary<string, double[]> Measured(Ing.IMyProgrammableBlock pb)
+        {
+            if (pb == null) return null;
+            string cd = pb.CustomData ?? "";
+            if (ReferenceEquals(cd, bonCd) || cd == bonCd) return bonCache;
+            bonCd = cd;
+            var d = new Dictionary<string, double[]>(StringComparer.OrdinalIgnoreCase);
+            var ic = CultureInfo.InvariantCulture;
+            int mk = cd.IndexOf("[DaneHud-Stats]");
+            if (mk >= 0)
+                foreach (var line in cd.Substring(mk).Split('\n'))
+                {
+                    if (!line.StartsWith("BON|")) continue;
+                    var p = line.Trim().Split('|');
+                    if (p.Length < 5) continue;
+                    if (double.TryParse(p[2], NumberStyles.Float, ic, out var x) && double.TryParse(p[3], NumberStyles.Float, ic, out var y)
+                        && double.TryParse(p[4], NumberStyles.Float, ic, out var s) && s >= 60)
+                        d[p[1]] = new[] { x, y };
+                }
+            bonCache = d;
+            return d;
+        }
+
+        /// <summary>v87: bonus serwera dla grup kalkulatora — zmierzony (skrypt PB), a gdy go brak, wpisany ręcznie w Logistyce.</summary>
+        void ApplyBonus(List<RefineryCalcGroup> groups)
+        {
+            Dictionary<string, double[]> meas = null;
+            try { meas = Measured(Magazyn.RefineryScript(this)); } catch { }
+            var m = Plugin.Cfg;   // v87: ręczny bonus wspólny dla wszystkich baz
+            foreach (var g in groups)
+            {
+                if (g.Count == 0) continue;
+                double bs = 1, by = 1; int src = 0;
+                if (meas != null && meas.TryGetValue(g.Subtype, out var v))
+                {
+                    double s = g.Speed > 0 ? v[0] / g.Speed : 0, y = g.Yield > 0 && v[1] > 0 ? v[1] / g.Yield : 0;
+                    if (s > 0.5 && s < 5) { bs = s; src = 1; }
+                    if (y >= 1 && y < 5) { by = y; src = 1; }   // < 1 = montażownie podebrały sztabki prosto z wyjść rafinerii, pomiar nieważny
+                }
+                if (src == 0 && m != null && (m.BonusSpeedPct != 0 || m.BonusYieldPct != 0))
+                {
+                    bs = Math.Max(0.1, 1 + m.BonusSpeedPct / 100.0); by = Math.Max(0.1, 1 + m.BonusYieldPct / 100.0); src = 2;
+                }
+                if (src == 0) continue;
+                g.BonusSpeed = bs; g.BonusYield = by; g.BonusSrc = src;
+                g.SumSpeed *= bs; g.SumYield *= by; g.SumSpeedYield *= bs * by;
+            }
         }
 
         static readonly Dictionary<string, List<RefineryCalcOre>> calcCache = new Dictionary<string, List<RefineryCalcOre>>();
@@ -616,7 +872,7 @@ namespace DaneHud
                 double yield = def.MaterialEfficiency * eff;        // MyRefinery.ChangeRequirementsToResults
                 if (!groups.TryGetValue(key, out var g))
                 {
-                    g = new RefineryCalcGroup { Name = RefName(def), DefId = key, Ores = CalcOres(def) };
+                    g = new RefineryCalcGroup { Name = RefName(def), DefId = key, Ores = CalcOres(def), Subtype = def.Id.SubtypeName ?? "" };
                     groups[key] = g;
                     order.Add(g);
                 }
@@ -625,6 +881,7 @@ namespace DaneHud
                 g.SumYield += yield;
                 g.SumSpeedYield += speed * yield;
             }
+            ApplyBonus(order);
             return order;
         }
 

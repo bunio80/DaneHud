@@ -13,12 +13,12 @@ Calculators:
 - Production: what autocrafting is missing, broken down into ingots, missing ingots, ore to refine and refinery time.
 - Refineries: ingots and time from any amount of ore, with speed and yield modules.
 
-Logistics (runs while you sit in the grid):
-- Sorting into Ores / Ingots / Components / Tools / Ammo / Bottles containers, special containers.
-- Refineries: your ore order, every ore split equally.
+Logistics (runs while you sit in the grid, or near it if you set a range):
+- Sorting into Ores / Ingots / Components / Tools / Ammo / Bottles / Food containers, special containers.
+- Refineries: your ore order, ore split by refinery speed.
 - Ice, uranium, bottles and ammo for weapons, also on docked ships.
 - Autocrafting by limits, split across all assemblers.
-- Optional small PB script keeps refineries and reactors balanced 24/7.
+- Optional PB script keeps refineries and reactors supplied 24/7 and works through ore orders.
 
 Polish and English.
 

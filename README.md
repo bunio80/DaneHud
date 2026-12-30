@@ -30,8 +30,10 @@ This part replaces Automatic LCDs 2 + HudLcd.
   other windows stay visible.
 - **Windows grow downward:** the top edge stays where you put it, so a window that gets longer or shorter never moves your layout.
 - **Per-grid profiles.** Your base, your miner and your ship each get their own windows. The right set appears
-  when you sit down.
+  when you sit down. You can also edit the settings of another grid in range.
+- **Data from another grid:** a window can show a different grid in range, for example a second base.
 - **Named templates** of window sets, which you can load into any grid.
+- **Keyboard shortcuts** for showing or hiding the windows and for opening the menu.
 - Polish and English.
 
 **Elements from Automatic LCDs 2**
@@ -59,13 +61,15 @@ clock, distance to a GPS, any terminal property, `Details` and Custom Data of an
 - **Refinery calculator.** For each refinery type (modded and tiered ones too) it shows how many ingots
   you get from a chosen amount of ore and how long it takes, for one refinery and for all of that type
   together, including speed and yield modules. It can also use the ore you have in the base and add up the total time.
-  You pick the refinery types and ores with checkboxes.
+  You pick the refinery types, ores and columns with checkboxes, and one column can show the output per hour.
+  If the server gives refineries a bonus, the PB script measures it, or you type it in.
 - **Refineries in one line:** how many refineries, how long until they finish, and the ores in the order they are refined.
 - **Autocrafting on the HUD:** stock and limit of every item (from the plugin's limits or from an inventory script's LCD).
   It shows only items your assemblers can make, can show only what is missing, and can be split across windows.
 - **Logistics status:** what Logistics is doing, its last moves and warnings: an assembler queue that is stuck
   (with the ingots it is waiting for), and blocks without a conveyor link (shown as `from » to`).
-- **Power vs. thrusters:** power output against what ion and atmospheric thrusters draw.
+- **Logistics light:** one line that says whether Logistics is on. It is also shown while you stand near the base.
+- **Power vs. thrusters and weapons:** power output against what ion and atmospheric thrusters and WeaponCore weapons draw.
 - **Hydrogen balance:** H2 production against what hydrogen thrusters burn.
 - **Thrust:** thrust, acceleration and lift in every direction for the current mass.
 
@@ -102,27 +106,37 @@ All amounts use the same units as the item lists (`13.3 k`, `1.2 M`).
 ### 2. Logistics
 
 This part takes over the work of a typical inventory script. It runs inside the plugin while you sit in the grid.
-- **Sorting** into containers named `Ores`, `Ingots`, `Components`, `Tools`, `Ammo` or `Bottles`.
+If you set a range, it also runs while you are near the grid (off by default).
+- **Sorting** into containers named `Ores`, `Ingots`, `Components`, `Tools`, `Ammo`, `Bottles` or `Food`.
+  `Food` takes meals, ingredients, seeds, medkits and powerkits. Ingredients inside a food processor stay there.
   It also empties assembler outputs, cockpits, connectors and idle assemblers.
 - **Fill level** in the names of sorted and special containers, for example `Ores (73.4%)`.
-- **Special containers:** `Special` in the name. Custom Data always holds the full item list (mods too),
-  where you type the wanted amounts.
+- **Special containers:** `Special` in the name of any block with an inventory, also on docked ships.
+  Custom Data always holds the full item list (mods too), where you type the wanted amounts.
 - **Refineries:** your ore order comes first, picked from a list of every ore in the game, mods included.
-  Ore is spread evenly across the refineries. A full refinery makes room for the ore that matters.
+  Ore is split by refinery speed, so they finish together. A full refinery makes room for the ore that matters.
 - **Ice** goes into H2/O2 generators, and **bottles** are refilled in tanks or generators.
 - **Uranium:** every reactor is topped up to at least the amount you set. When `Ingots` runs out, reactors with more
   share it with those that are short.
 - **Ammo** goes into turrets and guns (WeaponCore blocks too), up to the fill level you set.
 - **Docked ships** are unloaded into the base containers, and their reactors, generators and weapons
   are refuelled and rearmed. Put `[No Sorting]` or `[No IIM]` in a connector's or grid's name to skip a ship.
+- **Several bases:** mark a base as secondary to a main one. While a connector joins them, only the main base's
+  Logistics runs, so the two don't pull items back and forth.
 - **Autocrafting** by limits:
   - The missing amount is split evenly across all assemblers.
   - Queues are rebalanced, and priority items are always built first.
   - It can learn new items: put `!learn` in an assembler's name.
   - Any item can be hidden from the HUD while its limit still works.
-- **Refineries and reactors 24/7 (optional):** one click installs a small programmable block script,
-  about 11,000 characters. It splits every ore exactly equally and keeps the exact amount of uranium in the base reactors, on the server
-  while you are away, even on another Nexus server. The plugin updates the script by itself.
+- **Refineries and reactors 24/7 (optional):** one click installs a programmable block script (about 35,000 characters).
+  It runs on the server while you are away, even on another Nexus server:
+  - It refills a refinery when its input drops below the level you set (50% by default), following your ore order.
+  - **Ore orders:** set how much of an ore to refine, or how many ingots to make. The production calculator can fill in
+    what is missing. The refineries work down the list, and the ore window shows the progress.
+  - It keeps the exact amount of uranium in the base reactors.
+  - It spreads its work over many short runs. For servers with a PB time limit you can slow it down further.
+
+  The plugin updates the script by itself.
 
 The keywords and Custom Data formats are the same as those used by popular inventory scripts, so an existing
 base works without renaming anything.
@@ -152,7 +166,7 @@ and `/data pl` and `/data en` switch the language.
 
 ### How it works
 
-- Logistics runs **while you sit in the grid**. It moves items the way a player does in the terminal. The server
+- Logistics runs **while you sit in the grid**, or within the range you set. It moves items the way a player does in the terminal. The server
   still checks ownership and conveyor connections, and blocks without a conveyor link are listed on the HUD.
 - If another inventory script (PB) is running on the grid, Logistics waits and shows a warning, so the two don't fight.
 - Without the PB script, Logistics never turns off a block's conveyor setting: refineries and reactors keep pulling by themselves, also when you leave, crash or lose the connection. Versions up to v32 could leave that setting off. Logistics turns it back on once per session, the next time you sit in that grid.
@@ -194,7 +208,10 @@ Ta część zastępuje Automatic LCDs 2 + HudLcd.
 - **Ustawianie okna z podglądem:** gdy przesuwasz albo zmieniasz rozmiar okna, widać grę, jej HUD i pozostałe okna.
 - **Okna rosną w dół:** górna krawędź zostaje tam, gdzie ją ustawisz, więc okno, które się wydłuża albo skraca, nie psuje ułożenia.
 - **Profile gridów.** Baza, koparka i statek mają osobne okna. Właściwy zestaw pojawia się, gdy siadasz.
+  Możesz też zmieniać ustawienia innego grida w zasięgu.
+- **Dane z innego grida:** okno może pokazywać inny grid w zasięgu, np. drugą bazę.
 - **Nazwane szablony** zestawów okien, które wczytasz do dowolnego grida.
+- **Skróty klawiszowe** do chowania i pokazywania okien oraz otwierania menu.
 - Język polski i angielski.
 
 **Elementy z Automatic LCDs 2**
@@ -222,7 +239,8 @@ oraz tekst dowolnego LCD. `Details` potrafi wybrać linie po tekście, np. `CapH
 - **Kalkulator rafinerii.** Dla każdego rodzaju rafinerii (także z modów i tierów) pokazuje, ile sztabek
   wyjdzie z wybranej ilości rudy i w jakim czasie, dla jednej rafinerii i dla wszystkich tego rodzaju razem,
   z modułami prędkości i uzysku. Może też policzyć rudę, którą masz w bazie, i podać łączny czas.
-  Rodzaje rafinerii i rudy wybierasz checkboxami.
+  Rodzaje rafinerii, rudy i kolumny wybierasz checkboxami, a jedna z kolumn może pokazywać wydajność na godzinę.
+  Jeśli serwer daje rafineriom bonus, zmierzy go skrypt PB albo wpiszesz go ręcznie.
 - **Rafinerie w jednej linii:** ile rafinerii, ile czasu do końca i rudy w kolejności przetapiania.
 - **Jak czytać kalkulatory** (zrzuty są w części angielskiej, „The calculators in the game”):
   - kalkulator produkcji: górne linie to przedmioty z autocraftingu (stan / limit, brak). Dalej Ingot = sztabka,
@@ -236,7 +254,8 @@ oraz tekst dowolnego LCD. `Details` potrafi wybrać linie po tekście, np. `CapH
   Pokazuje tylko to, co potrafią zrobić Twoje montażownie, może pokazywać same braki i dzielić listę na kilka okien.
 - **Stan Logistyki:** co robi Logistyka, ostatnie ruchy i ostrzeżenia: kolejka montażowni, która stoi
   (z brakującymi sztabkami), i bloki bez połączenia konwejerem (w postaci `skąd » dokąd`).
-- **Prąd kontra silniki:** produkcja prądu wobec poboru silników jonowych i atmosferycznych.
+- **Wskaźnik Logistyki:** jedna linia z informacją, czy Logistyka działa. Widać ją też, gdy stoisz blisko bazy.
+- **Prąd kontra silniki i działa:** produkcja prądu wobec poboru silników jonowych i atmosferycznych oraz broni WeaponCore.
 - **Bilans wodoru:** produkcja H2 wobec zużycia silników wodorowych.
 - **Ciąg:** ciąg, przyspieszenie i udźwig w każdą stronę przy obecnej masie.
 
@@ -245,27 +264,37 @@ Wszystkie ilości są w tych samych jednostkach co listy przedmiotów (`13.3 k`,
 ### 2. Logistyka
 
 Ta część przejmuje pracę typowego skryptu magazynowego. Działa w pluginie, gdy siedzisz w gridzie.
-- **Sortowanie** do kontenerów z nazwą `Ores`, `Ingots`, `Components`, `Tools`, `Ammo` albo `Bottles`.
+Po ustawieniu zasięgu działa też, gdy jesteś w pobliżu grida (domyślnie wyłączone).
+- **Sortowanie** do kontenerów z nazwą `Ores`, `Ingots`, `Components`, `Tools`, `Ammo`, `Bottles` albo `Food`.
+  Do `Food` trafiają posiłki, składniki, nasiona, apteczki i powerkity. Składniki w kuchni (Food Processor) zostają na miejscu.
   Opróżnia też wyjścia montażowni, kokpity, konektory i stojące montażownie.
 - **Zapełnienie w nazwach** kontenerów sortowanych i specjalnych, np. `Ores (73.4%)`.
-- **Kontenery specjalne:** `Special` w nazwie. W Custom Data jest zawsze pełna lista przedmiotów (także z modów),
-  przy których wpisujesz chciane ilości.
+- **Kontenery specjalne:** `Special` w nazwie dowolnego bloku z ładownią, także na zadokowanych statkach.
+  W Custom Data jest zawsze pełna lista przedmiotów (także z modów), przy których wpisujesz chciane ilości.
 - **Rafinerie:** najpierw rudy w Twojej kolejności, wybranej z listy wszystkich rud w grze (także z modów).
-  Ruda jest rozkładana po równo między rafinerie. Pełna rafineria robi miejsce dla ważnej rudy.
+  Ruda jest dzielona według prędkości rafinerii, żeby kończyły razem. Pełna rafineria robi miejsce dla ważnej rudy.
 - **Lód** trafia do generatorów H2/O2, a **butle** są napełniane w zbiornikach albo generatorach.
 - **Uran:** każdy reaktor dostaje co najmniej ustawioną ilość. Gdy w `Ingots` zabraknie uranu, reaktory z większym
   zapasem dzielą się z tymi, którym brakuje.
 - **Amunicja** trafia do wieżyczek i dział (także bloków WeaponCore) do ustawionego wypełnienia.
 - **Zadokowane statki** są rozładowywane do kontenerów bazy, a ich reaktory, generatory i broń dostają paliwo,
   lód i amunicję. `[No Sorting]` albo `[No IIM]` w nazwie konektora lub grida wyklucza statek.
+- **Kilka baz:** bazę możesz oznaczyć jako poboczną wobec głównej. Gdy łączy je konektor, działa tylko Logistyka
+  głównej, więc bazy nie przerzucają przedmiotów tam i z powrotem.
 - **Autocrafting** według limitów:
   - brakująca ilość jest dzielona po równo na wszystkie montażownie;
   - kolejki są wyrównywane, a przedmioty z priorytetem zawsze idą pierwsze;
   - nauka nowych przedmiotów: wpisz `!learn` w nazwie montażowni;
   - każdy przedmiot można ukryć na HUD, a jego limit działa dalej.
-- **Rafinerie i reaktory 24/7 (opcjonalnie):** jednym kliknięciem wgrywasz mały skrypt do bloku programowalnego
-  (ok. 11 tys. znaków). Dzieli każdą rudę dokładnie po równo i trzyma dokładną ilość uranu w reaktorach bazy, na serwerze, gdy Cię nie ma, także gdy
-  jesteś na innym serwerze Nexus. Plugin sam aktualizuje skrypt.
+- **Rafinerie i reaktory 24/7 (opcjonalnie):** jednym kliknięciem wgrywasz skrypt do bloku programowalnego
+  (ok. 35 tys. znaków). Działa na serwerze, gdy Cię nie ma, także gdy jesteś na innym serwerze Nexus:
+  - Dosypuje rudę rafinerii, gdy jej wejście spadnie poniżej ustawionego poziomu (domyślnie 50%), w Twojej kolejności rud.
+  - **Zlecenia:** ustawiasz, ile rudy przetopić albo ile sztabek zrobić. Braki może wpisać kalkulator produkcji.
+    Rafinerie idą w dół listy, a okno kolejności rud pokazuje postęp.
+  - Trzyma dokładną ilość uranu w reaktorach bazy.
+  - Rozkłada pracę na wiele krótkich przebiegów. Na serwerach z limitem czasu PB możesz go jeszcze spowolnić.
+
+  Plugin sam aktualizuje skrypt.
 
 Słowa w nazwach kontenerów i format Custom Data są takie same jak w popularnych skryptach magazynowych,
 więc istniejąca baza działa bez zmiany nazw.
@@ -287,7 +316,7 @@ a `/data pl` i `/data en` zmieniają język.
 
 ### Jak to działa
 
-- Logistyka działa, **gdy siedzisz w gridzie**. Przenosi przedmioty tak, jak gracz w terminalu. Serwer dalej
+- Logistyka działa, **gdy siedzisz w gridzie** albo jesteś w ustawionym zasięgu. Przenosi przedmioty tak, jak gracz w terminalu. Serwer dalej
   sprawdza własność i połączenie konwejerem, a bloki bez połączenia są wypisane na HUD.
 - Jeśli na gridzie działa inny skrypt magazynowy (PB), Logistyka czeka i pokazuje ostrzeżenie, żeby się nie kłóciły.
 - Bez skryptu PB Logistyka nigdy nie wyłącza blokom konwejera: rafinerie i reaktory dalej pobierają same, także po wyjściu, crashu i zerwanym połączeniu. Wersje do v32 mogły zostawić to ustawienie wyłączone. Logistyka włącza je z powrotem raz na sesję, gdy usiądziesz w tym gridzie.

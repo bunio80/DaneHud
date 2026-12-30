@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using Sandbox.Game.World;
 using System.Collections.Generic;
 using System.Linq;
@@ -47,8 +47,11 @@ namespace DaneHud
 
         // ------------------------------------------------------------------ wywoływane z Plugin.Refresh (co ~0,5 s)
 
+        MagazynCfg cfgNow;
+
         public void Run(Ctx c, MagazynCfg m)
         {
+            cfgNow = m;
             cycle++;
             budget = Math.Max(1, m.MovesPerSecond / 2);
             Warning = "";
@@ -59,8 +62,8 @@ namespace DaneHud
                 return;
             }
             State = T("działa", "running");
-            var w = new World(c, m);
             var script = RefineryScript(c);
+            var w = new World(c, m, script != null && !m.PluginIngots);
             ScriptName = script != null ? Ctx.NameOf((MyCubeBlock)script) : "";
             if (script != null)
             {
@@ -68,10 +71,9 @@ namespace DaneHud
                 foreach (var b in w.Refineries.Concat(w.Reactors))
                     if (!w.DockedGrids.Contains(b.CubeGrid.EntityId)) conveyorChecked.Remove(b.EntityId);
                 // rafinerie obsługuje skrypt PB 24/7 — plugin tylko podaje mu ustawienia
-                if (cycle % 20 == 7) WriteScriptConfig(script, m);
-                if (!scriptChecked && script is Sandbox.ModAPI.IMyProgrammableBlock spb)
+                if (cycle % 20 == 7) WriteScriptConfig(script, m, Speeds(w.Refineries), Recipes(w.Refineries));
+                if (script is Sandbox.ModAPI.IMyProgrammableBlock spb && scriptChecked.Add(spb.EntityId))   // v48: każdy PB (każda baza) sprawdzany raz
                 {
-                    scriptChecked = true;
                     try
                     {
                         if ((spb.ProgramData ?? "").Replace("\r", "") != ScriptText().Replace("\r", ""))
@@ -94,6 +96,38 @@ namespace DaneHud
             if (m.Autocraft && cycle % 10 == 5) Autocraft(c, w, m);
             if (cycle % 120 == 0) { Prune(cooldown); Prune(queueCooldown); }
             if (cycle % 240 == 0) Unreachable.Clear();
+        }
+
+        /// <summary>
+        /// v39: baza poboczna połączona (konektor) z gridem głównym — zwraca nazwę głównego, inaczej null.
+        /// Szuka po Id; po nazwie tylko wtedy, gdy grida o zapisanym Id już nie ma (wklejony na nowo).
+        /// </summary>
+        internal static string ConnectedMain(Ctx c, MagazynCfg m)
+        {
+            if (c?.Grid == null || m == null || (m.MainGridId == 0 && string.IsNullOrEmpty(m.MainGridName))) return null;
+            var own = new HashSet<long>(c.Grids.Select(g => g.EntityId));
+            if (own.Contains(m.MainGridId)) return null;      // to jest grid główny
+            var logical = new List<VRage.Game.ModAPI.IMyCubeGrid>();
+            try { Sandbox.ModAPI.MyAPIGateway.GridGroups.GetGroup(c.Grid, VRage.Game.ModAPI.GridLinkTypeEnum.Logical, logical); } catch { return null; }
+            foreach (var g in logical)
+                if (!own.Contains(g.EntityId) && g.EntityId == m.MainGridId) return g.CustomName ?? m.MainGridName;
+            if (string.IsNullOrEmpty(m.MainGridName) || (m.MainGridId != 0 && MyEntities.TryGetEntityById(m.MainGridId, out _))) return null;
+            foreach (var g in logical)
+                if (!own.Contains(g.EntityId) && string.Equals(g.CustomName, m.MainGridName, StringComparison.OrdinalIgnoreCase))
+                {
+                    m.MainGridId = g.EntityId;
+                    try { Plugin.Cfg?.Save(); } catch { }
+                    return g.CustomName;
+                }
+            return null;
+        }
+
+        /// <summary>v39: Logistyka tej bazy czeka, bo jest połączona z główną (tam działa Logistyka).</summary>
+        public void Pause(string mainName)
+        {
+            Release();
+            State = T("wstrzymana", "paused");
+            Warning = T("Połączona z bazą główną „" + mainName + "” — tam działa Logistyka.", "Connected to the main base \"" + mainName + "\" — Logistics runs there.");
         }
 
         /// <summary>Wstałeś z fotela albo wyłączyłeś magazyn. Nie ma czego przywracać: plugin nie zostawia zmienionych ustawień bloków.</summary>
@@ -121,7 +155,7 @@ namespace DaneHud
 
         internal const string ScriptTag = "[DaneHud-Rafinerie]";
         public string ScriptName = "";
-        bool scriptChecked;
+        readonly HashSet<long> scriptChecked = new HashSet<long>();
         public string PrimaryOre = "";
 
         /// <summary>Działający PB z naszym skryptem rafinerii (znacznik w CustomData).</summary>
@@ -140,21 +174,196 @@ namespace DaneHud
             return null;
         }
 
-        internal static string ScriptConfig(MagazynCfg m) =>
+        /// <summary>v42: prędkość rafinerii bez mnożnika świata: RefineSpeed + Productivity z modułów (jak MyRefinery).</summary>
+        internal static double RefSpeed(MyCubeBlock b)
+        {
+            var def = b.BlockDefinition as MyRefineryDefinition;
+            double prod = 0;
+            try { if (b.UpgradeValues.TryGetValue("Productivity", out var pv)) prod = pv; } catch { }
+            return Math.Max(0.01, (def != null ? def.RefineSpeed : 1.0) + prod);
+        }
+
+        /// <summary>v42: bazowe prędkości typów rafinerii dla skryptu PB (PB nie zna definicji): "Subtyp:2.275;Subtyp2:11.375".</summary>
+        static string Speeds(IEnumerable<MyCubeBlock> refs)
+        {
+            var d = new Dictionary<string, double>();
+            foreach (var b in refs)
+                if (b.BlockDefinition is MyRefineryDefinition def) d[def.Id.SubtypeName ?? ""] = def.RefineSpeed;
+            return string.Join(";", d.Select(kv => kv.Key + ":" + kv.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        }
+
+        /// <summary>v45: stan grida edytowanego w ustawieniach: ten, w którym siedzisz, albo inny w zasięgu (po Id, potem po nazwie).</summary>
+        internal static Ctx GridCtx(GridProfile g)
+        {
+            if (g == null) return null;
+            if (Plugin.ActiveProfile == g) { try { var cc = Ctx.Collect(); if (cc != null) cc.Profile = g; return cc; } catch { return null; } }   // v65: z profilem (limity autocraftingu)
+            try
+            {
+                VRage.Game.ModAPI.IMyCubeGrid grid = null;
+                if (g.GridId != 0 && Sandbox.ModAPI.MyAPIGateway.Entities.TryGetEntityById(g.GridId, out var e)) grid = e as VRage.Game.ModAPI.IMyCubeGrid;
+                if (grid == null && !string.IsNullOrEmpty(g.GridName))
+                {
+                    var all = new HashSet<VRage.ModAPI.IMyEntity>();
+                    Sandbox.ModAPI.MyAPIGateway.Entities.GetEntities(all, x => x is VRage.Game.ModAPI.IMyCubeGrid gg && string.Equals(gg.CustomName, g.GridName, StringComparison.Ordinal));
+                    grid = all.OfType<VRage.Game.ModAPI.IMyCubeGrid>().OrderByDescending(x => ((MyCubeGrid)x).BlocksCount).FirstOrDefault();
+                    if (grid != null) g.GridId = grid.EntityId;
+                }
+                if (grid == null || grid.Closed) return null;
+                var c = Ctx.ForGrid(grid, null);
+                c.Remote = true;
+                c.Profile = g;
+                return c;
+            }
+            catch (Exception e) { Plugin.LogOnce("gridctx", e); return null; }
+        }
+
+        /// <summary>v45: po zmianie ustawień grida na odległość — skrypt PB rafinerii tego grida dostaje je od razu.</summary>
+        internal static bool PushScriptConfig(Ctx c, MagazynCfg m)
+        {
+            var pb = RefineryScript(c);
+            if (pb == null || m == null) return false;
+            var rl = c.Blocks.Where(b => b is Ing.IMyRefinery && Access(b)).ToList();
+            WriteScriptConfig(pb, m, Speeds(rl), Recipes(rl));
+            return true;
+        }
+
+        internal static string ScriptConfig(MagazynCfg m, string speeds = "", string recipes = "") =>
             ScriptTag + "\npriority=" + (m.OrePriority ?? "") + "\nores=" + (m.OreKw ?? "") + "\ningots=" + (m.IngotKw ?? "") +
             "\nskip=" + (m.LockedKw ?? "") +
+            "\nspecial=" + (m.Specials ? (m.SpecialKw ?? "") : "") +
             "\nuranium=" + (m.Uranium ? "true" : "false") +
             "\nularge=" + m.UraniumLarge.ToString(System.Globalization.CultureInfo.InvariantCulture) +
-            "\nusmall=" + m.UraniumSmall.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\n";
+            "\nusmall=" + m.UraniumSmall.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+            "\nrefill=" + Math.Max(5, Math.Min(95, m.RefillPct)) + "\ntempo=" + Math.Max(1, Math.Min(10, m.ScriptTempo)) +   // v87
+            "\nspeeds=" + (speeds ?? "") +
+            "\nrecipes=" + (recipes ?? "") +
+            "\ntargets=" + ScriptTargets(m) + "\njobid=" + m.OreJobId + "\n";
 
-        static void WriteScriptConfig(Ing.IMyProgrammableBlock pb, MagazynCfg m)
+        /// <summary>v87: przepisy rafinerii dla pomiaru bonusu w skrypcie PB: "Ruda:s na kg:sztabki na kg:Sztabka;...".</summary>
+        static string Recipes(IEnumerable<MyCubeBlock> refs)
         {
-            string cfg = ScriptConfig(m);
-            if ((pb.CustomData ?? "").Replace("\r", "") == cfg) return;
-            try { pb.CustomData = cfg; } catch { }
+            var ic = System.Globalization.CultureInfo.InvariantCulture;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var parts = new List<string>();
+            try
+            {
+                foreach (var def in refs.Select(b => b.BlockDefinition as MyRefineryDefinition).Where(d => d != null).Distinct())
+                    foreach (var o in Ctx.CalcOres(def))
+                    {
+                        if (o.OrePerRun <= 0 || o.SecondsPerRun <= 0 || o.Results.Count == 0 || !seen.Add(o.Ore)) continue;
+                        string ing = IngotOf(o.Ore);
+                        var res = o.Results.Where(r => string.Equals(r.Key, ing, StringComparison.OrdinalIgnoreCase)).DefaultIfEmpty(o.Results.OrderByDescending(r => r.Value).First()).First();
+                        parts.Add(o.Ore + ":" + (o.SecondsPerRun / o.OrePerRun).ToString("R", ic) + ":" + (res.Value / o.OrePerRun).ToString("R", ic) + ":" + res.Key);
+                    }
+            }
+            catch (Exception e) { Plugin.LogOnce("recipes", e); }
+            return string.Join(";", parts);
+        }
+
+        // ------------------------------------------------------------------ v62: cele sztabek dla rud z kolejki
+
+        /// <summary>"Gold=1000000, Platinum=300000" -> ruda (subtyp) -> kg sztabek w bazie.</summary>
+        internal static Dictionary<string, double> ParseTargets(string s)
+        {
+            var d = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var part in (s ?? "").Split(','))
+            {
+                int e = part.IndexOf('=');
+                if (e <= 0) continue;
+                if (double.TryParse(part.Substring(e + 1).Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) && v > 0)
+                    d[part.Substring(0, e).Trim()] = v;
+            }
+            return d;
+        }
+
+        internal static string TargetsText(IEnumerable<KeyValuePair<string, double>> d) =>
+            string.Join(", ", d.Where(kv => kv.Value > 0).Select(kv => kv.Key + "=" + kv.Value.ToString("0", System.Globalization.CultureInfo.InvariantCulture)));
+
+        /// <summary>Dla skryptu PB, w kolejności kolejki: "ruda:kg;ruda:kg"</summary>
+        static string ScriptTargets(MagazynCfg m)
+        {
+            var t = ParseTargets(m.OreTargets);
+            var ing = IngotModes(m);
+            return string.Join(";", (m.OrePriority ?? "").Split(',').Select(z => z.Trim()).Where(z => t.ContainsKey(z))
+                .Select(z => z + ":" + t[z].ToString("0", System.Globalization.CultureInfo.InvariantCulture) + (ing.Contains(z) ? ":" + IngotOf(z) : "")));
+        }
+
+        /// <summary>v62: rudy, dla których ilość to cel sztabek w bazie.</summary>
+        internal static HashSet<string> IngotModes(MagazynCfg m) =>
+            new HashSet<string>((m.OreTargetIngots ?? "").Split(',').Select(z => z.Trim()).Where(z => z.Length > 0), StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Postęp zleceń ze skryptu PB (linie JOB|ruda|cel|przetopiono|aktywne): ruda -> [cel, przetopiono, aktywne].</summary>
+        internal static Dictionary<string, double[]> JobsFrom(Ing.IMyProgrammableBlock pb)
+        {
+            var d = new Dictionary<string, double[]>(StringComparer.OrdinalIgnoreCase);
+            if (pb == null) return d;
+            var ic = System.Globalization.CultureInfo.InvariantCulture;
+            foreach (var line in StatsText(pb).Split('\n'))
+            {
+                if (!line.StartsWith("JOB|")) continue;
+                var p = line.Trim().Split('|');
+                if (p.Length < 5) continue;
+                double.TryParse(p[2], System.Globalization.NumberStyles.Float, ic, out var lim);
+                double.TryParse(p[3], System.Globalization.NumberStyles.Float, ic, out var done);
+                d[p[1]] = new[] { lim, done, p[4] == "1" ? 1.0 : 0.0, p.Length > 5 && p[5] == "i" ? 1.0 : 0.0 };
+            }
+            return d;
+        }
+
+        static readonly Dictionary<string, string> ingotOf = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Jaka sztabka powstaje z rudy (przepis rafinerii; przy kilku wynikach — największy). Złom -> Iron.</summary>
+        internal static string IngotOf(string ore)
+        {
+            if (string.IsNullOrEmpty(ore)) return "";
+            if (ingotOf.TryGetValue(ore, out var r)) return r;
+            string best = ore; double bestAmt = -1;
+            try
+            {
+                foreach (var bp in MyDefinitionManager.Static.GetBlueprintDefinitions())
+                {
+                    if (bp?.Prerequisites == null || bp.Prerequisites.Length != 1 || bp.Results == null) continue;
+                    var pre = bp.Prerequisites[0].Id;
+                    if (pre.TypeId.ToString() != "MyObjectBuilder_Ore" || !string.Equals(pre.SubtypeName, ore, StringComparison.OrdinalIgnoreCase)) continue;
+                    foreach (var res in bp.Results)
+                    {
+                        double a = (double)(float)res.Amount;
+                        if (res.Id.TypeId.ToString() == "MyObjectBuilder_Ingot" && a > bestAmt) { bestAmt = a; best = res.Id.SubtypeName; }
+                    }
+                }
+            }
+            catch { }
+            ingotOf[ore] = best;
+            return best;
+        }
+
+        static void WriteScriptConfig(Ing.IMyProgrammableBlock pb, MagazynCfg m, string speeds, string recipes = "")
+        {
+            string cfg = ScriptConfig(m, speeds, recipes);
+            // v60: za ustawieniami skrypt pisze statystyki ([DaneHud-Stats]) — porównujemy i podmieniamy tylko ustawienia
+            var cur = (pb.CustomData ?? "").Replace("\r", "");
+            int mk = cur.IndexOf("\n[DaneHud-Stats]");
+            string head = mk >= 0 ? cur.Substring(0, mk + 1) : cur, tail = mk >= 0 ? cur.Substring(mk + 1) : "";
+            if (head == cfg) return;
+            try { pb.CustomData = cfg + tail; } catch { }
         }
 
         internal static string ScriptText() => RafinerieScript.Text;
+
+        /// <summary>v60: tekst statystyk skryptu bazy — z CustomData (sekcja [DaneHud-Stats]), a gdy jej nie ma — z ekranu PB.</summary>
+        internal static string StatsText(Ing.IMyProgrammableBlock pb)
+        {
+            var cd = pb.CustomData ?? "";
+            int mk = cd.IndexOf("[DaneHud-Stats]");
+            if (mk >= 0) return cd.Substring(mk);
+            try
+            {
+                var sp = pb as Ing.IMyTextSurfaceProvider;
+                if (sp != null && sp.SurfaceCount > 0) return sp.GetSurface(sp.SurfaceCount > 1 ? 1 : 0).GetText() ?? "";
+            }
+            catch { }
+            return "";
+        }
 
         /// <summary>
         /// Wgrywa skrypt rafinerii do PB: najpierw PB, który już go ma, potem PB z „Rafinerie”/„Refiner” w nazwie,
@@ -274,7 +483,7 @@ namespace DaneHud
         {
             if (specialItems != null) return specialItems;
             var list = new List<MyDefinitionId>();
-            var cats = new[] { ItemCat.Component, ItemCat.Ore, ItemCat.Ingot, ItemCat.Ammo, ItemCat.Bottle, ItemCat.Tool };
+            var cats = new[] { ItemCat.Component, ItemCat.Ore, ItemCat.Ingot, ItemCat.Ammo, ItemCat.Bottle, ItemCat.Tool, ItemCat.Consumable };
             try
             {
                 var defs = MyDefinitionManager.Static.GetPhysicalItemDefinitions().Where(x => x != null && x.Public).ToList();
@@ -358,10 +567,9 @@ namespace DaneHud
 
         void Specials(World w, MagazynCfg m)
         {
-            for (int si = 0; si < w.Specials.Count; si++)
+            // v86: najpierw lista w CustomData wszystkich kontenerów (bez limitu przeniesień), dopiero potem przenoszenie
+            foreach (var sp in w.Specials)
             {
-                if (budget <= 0) return;
-                var sp = w.Specials[si];
                 var tb = sp.Inv.Block as Sandbox.ModAPI.IMyTerminalBlock;
                 if (tb != null && (cycle % 40 == 2 || !sp.HasHeader))
                 {
@@ -378,11 +586,19 @@ namespace DaneHud
                         }
                     }
                     catch (Exception e) { Plugin.LogOnce("special data", e); }
-                    if (!sp.HasHeader) continue;
                 }
+            }
+
+            for (int si = 0; si < w.Specials.Count; si++)
+            {
+                if (budget <= 0) return;
+                var sp = w.Specials[si];
+                if (!sp.HasHeader) continue;   // lista dopiero wpisana — reguły od następnego obiegu
 
                 // 1) wyrzuć to, czego ma nie być albo jest za dużo
-                foreach (var item in sp.Inv.I.GetItems().ToList())
+                // (reaktor z włączonym konwejerem: tylko dokładamy — nadmiar paliwa zaraz wciągnąłby z powrotem)
+                bool selfPull = sp.Inv.Block is Ing.IMyReactor sr && sr.UseConveyorSystem;
+                foreach (var item in selfPull ? new List<MyPhysicalInventoryItem>() : sp.Inv.I.GetItems().ToList())
                 {
                     if (budget <= 0) return;
                     var id = new MyDefinitionId(item.Content.TypeId, item.Content.SubtypeId);
@@ -390,7 +606,7 @@ namespace DaneHud
                     double have = (double)sp.Inv.I.GetItemAmount(id);
                     double excess = r == null ? have : (r.Mode == 'N' || r.Mode == 'L') ? have - r.Amount : 0;
                     if (excess <= (IsFractional(id) ? 0.01 : 0.5)) continue;
-                    var dst = (w.Targets(Ctx.CatOf(id.TypeId.ToString())) ?? w.Cargo).FirstOrDefault(x => x.Fill < 0.99);
+                    var dst = (w.Targets(Ctx.CatOf(id)) ?? w.Cargo).FirstOrDefault(x => x.Fill < 0.99);
                     if (dst != null) Move(sp.Inv.I, item, dst.I, excess, T("nadmiar ze specjalnego", "special excess"));
                 }
 
@@ -402,7 +618,7 @@ namespace DaneHud
                     double have = (double)sp.Inv.I.GetItemAmount(r.Id);
                     double need = r.Mode == 'A' ? 1e12 : r.Amount - have;
                     if (need <= (IsFractional(r.Id) ? 0.01 : 0.5)) continue;
-                    var cat = Ctx.CatOf(r.Id.TypeId.ToString());
+                    var cat = Ctx.CatOf(r.Id);
                     var from = new List<Inv>();
                     var typed = w.Targets(cat);
                     if (typed != null) from.AddRange(typed);
@@ -428,20 +644,22 @@ namespace DaneHud
             public readonly List<MyCubeBlock> Assemblers = new List<MyCubeBlock>();
             public readonly List<MyCubeBlock> AllAssemblers = new List<MyCubeBlock>();
             public readonly List<Special> Specials = new List<Special>();
+            public readonly List<MyCubeBlock> ConnectedBlocks = new List<MyCubeBlock>();   // v86: bloki podłączonych gridów (zapas do autocraftingu)
             readonly string[] locked;
             readonly Dictionary<ItemCat, string> kw;
 
-            public World(Ctx c, MagazynCfg m)
+            public World(Ctx c, MagazynCfg m, bool scriptRefs = false)
             {
                 locked = (m.LockedKw ?? "").Split(',').Select(s => s.Trim()).Where(s => s.Length > 0).ToArray();
                 kw = new Dictionary<ItemCat, string>
                 {
                     { ItemCat.Ore, m.OreKw }, { ItemCat.Ingot, m.IngotKw }, { ItemCat.Component, m.ComponentKw },
                     { ItemCat.Tool, m.ToolKw }, { ItemCat.Ammo, m.AmmoKw }, { ItemCat.Bottle, m.BottleKw },
+                    { ItemCat.Consumable, m.FoodKw },   // v33: jedzenie, nasiona, apteczki
                 };
                 foreach (var k in kw.Keys) Typed[k] = new List<Inv>();
 
-                var docked = m.Docked ? DockedBlocks(c) : new List<MyCubeBlock>();
+                var docked = m.Docked ? DockedBlocks(c, m) : new List<MyCubeBlock>();
                 foreach (var d in docked) DockedGrids.Add(d.CubeGrid.EntityId);
                 foreach (var b in docked.OrderBy(Ctx.NameOf, StringComparer.OrdinalIgnoreCase))
                 {
@@ -450,12 +668,32 @@ namespace DaneHud
                     if (b.InventoryCount == 0 || !b.IsFunctional) continue;
                     string name = Ctx.NameOf(b);
                     if (IsLocked(name)) continue;
-                    if (!string.IsNullOrEmpty(m.SpecialKw) && name.IndexOf(m.SpecialKw, StringComparison.OrdinalIgnoreCase) >= 0) continue;
                     var inv0 = b.GetInventory(0) as MyInventory;
-                    if (inv0 == null) continue;
+                    if (inv0 == null) { continue; }
                     bool dOn = !(b is Ing.IMyFunctionalBlock dfb) || dfb.Enabled;
+                    // v86: blok „Special” (dowolny) na podłączonym gridzie zbierany niżej; tu tylko wyjście produkcji do magazynu
+                    if (IsSpecialName(b, inv0, name, m)) { SpecialOutputs(b, name); continue; }
                     if (IsWeapon(b, inv0)) { Weapons.Add(b); continue; }
-                    if (b is Ing.IMyCargoContainer || b is Ing.IMyShipConnector || b is Ing.IMyShipDrill || b is Ing.IMyShipGrinder || b is Ing.IMyCollector || b is Ing.IMyShipController)
+                    ConnectedBlocks.Add(b);
+                    // v86 (jak Isy — widzi wszystko podłączone): kontener ze słowem typu (Ores/Ingots/...) na podłączonym gridzie
+                    // jest częścią magazynu — przyjmuje towar, liczy się do zapasu i %; bez słowa — jak dotąd rozładowywany
+                    if (b is Ing.IMyCargoContainer && kw.Any(kv => !string.IsNullOrEmpty(kv.Value) && name.IndexOf(kv.Value, StringComparison.OrdinalIgnoreCase) >= 0))
+                    {
+                        var x = new Inv { Block = b, I = inv0, Name = name };
+                        Cargo.Add(x);
+                        foreach (var kv in kw)
+                            if (!string.IsNullOrEmpty(kv.Value) && name.IndexOf(kv.Value, StringComparison.OrdinalIgnoreCase) >= 0) Typed[kv.Key].Add(x);
+                        Sources.Add(x);
+                    }
+                    else if (b is Ing.IMyGasTank)
+                    {
+                        // v86: zbiorniki podłączonych gridów — napełnianie butli, pełne butle wychodzą
+                        Tanks.Add(b);
+                        Sources.Add(new Inv { Block = b, I = inv0, Name = name, Keep = id => !IsBottle(id) });
+                    }
+                    else if (b is Ing.IMyAssembler)
+                        AddAssembler(b, inv0, name, dOn);   // v86: montażownie podłączonych gridów pracują w autocraftingu
+                    else if (b is Ing.IMyCargoContainer || b is Ing.IMyShipConnector || b is Ing.IMyShipDrill || b is Ing.IMyShipGrinder || b is Ing.IMyCollector || b is Ing.IMyShipController)
                         Sources.Add(new Inv { Block = b, I = inv0, Name = name });
                     else if (b is Ing.IMyGasGenerator && MakesGas(b))
                     {
@@ -469,6 +707,8 @@ namespace DaneHud
                         Sources.Add(new Inv { Block = b, I = inv0, Name = name, Keep = id => id == f });
                         if (dOn) Reactors.Add(b);        // jak u Isy: uran także do reaktorów statku
                     }
+                    else if (b is Ing.IMyRefinery && b.InventoryCount > 1 && b.GetInventory(1) is MyInventory dro)
+                        Sources.Add(new Inv { Block = b, I = dro, Name = name, Output = true });   // v43: sztabki z wyjść rafinerii baz pobocznych (ich logistyka stoi, skrypt PB ma za mało miejsca/ruchów)
                     else if (b is Ing.IMyProductionBlock && !(b is Ing.IMyAssembler) && !(b is Ing.IMyRefinery) && b.InventoryCount > 1 && b.GetInventory(1) is MyInventory dpo)
                         Sources.Add(new Inv { Block = b, I = dpo, Name = name, Output = true });
                 }
@@ -476,6 +716,18 @@ namespace DaneHud
                 foreach (var b in c.Blocks.OrderBy(Ctx.NameOf, StringComparer.OrdinalIgnoreCase))
                 {
                     if (!Access(b)) continue;   // v30: jak terminal — bloki bez dostępu (wspólna baza, frakcja) pomijane
+                    // v86: „Special” na DOWOLNYM bloku z inwentarzem (jak u Isy): reaktor, rafineria, montażownia, generator,
+                    // broń, zbiornik, kokpit, konektor... — zawartość (inwentarz 0) wg CustomData, inne funkcje go nie ruszają
+                    if (b.InventoryCount > 0 && b.IsFunctional && b.GetInventory(0) is MyInventory sInv)
+                    {
+                        string sName = Ctx.NameOf(b);
+                        if (!IsLocked(sName) && IsSpecialName(b, sInv, sName, m))
+                        {
+                            Specials.Add(new Special(new Inv { Block = b, I = sInv, Name = sName }));
+                            SpecialOutputs(b, sName);
+                            continue;
+                        }
+                    }
                     if (b is Ing.IMyGasTank tank && b.IsFunctional && !IsLocked(Ctx.NameOf(b)) && b.InventoryCount > 0)
                     {
                         Tanks.Add(b);
@@ -491,13 +743,6 @@ namespace DaneHud
 
                     if (IsWeapon(b, inv0)) { Weapons.Add(b); continue; }
 
-                    // kontener specjalny (jak u Isy): zawartość wg CustomData, sortowanie go nie opróżnia
-                    bool production = b is Ing.IMyProductionBlock || b is Ing.IMyReactor || b is Ing.IMyGasGenerator;
-                    if (!production && !string.IsNullOrEmpty(m.SpecialKw) && name.IndexOf(m.SpecialKw, StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        Specials.Add(new Special(new Inv { Block = b, I = inv0, Name = name }));
-                        continue;
-                    }
 
                     if (b is Ing.IMyCargoContainer)
                     {
@@ -516,24 +761,15 @@ namespace DaneHud
                     bool on = fb == null || fb.Enabled;
                     if (b is Ing.IMyRefinery)
                     {
-                        if (b.InventoryCount > 1 && b.GetInventory(1) is MyInventory o) Sources.Add(new Inv { Block = b, I = o, Name = name, Output = true });
+                        // v87: gdy rafinerie obsługuje skrypt PB, sztabki z wyjść zabiera tylko on (liczy je do pomiaru uzysku)
+                        if (!scriptRefs && b.InventoryCount > 1 && b.GetInventory(1) is MyInventory o) Sources.Add(new Inv { Block = b, I = o, Name = name, Output = true });
                         // wejście: wynieś to, czego rafineria nie przerobi
                         var ri = inv0;
                         Sources.Add(new Inv { Block = b, I = inv0, Name = name, Keep = id => ri.CheckConstraint(id) });
                         if (on) Refineries.Add(b);
                     }
                     else if (b is Ing.IMyAssembler)
-                    {
-                        bool kit = b.BlockDefinition.Id.TypeId.ToString() == "MyObjectBuilder_SurvivalKit";
-                        var asm = (Ing.IMyAssembler)b;
-                        if (b.InventoryCount > 1 && b.GetInventory(1) is MyInventory o) Sources.Add(new Inv { Block = b, I = o, Name = name, Output = true });
-                        // sprzątanie montażowni jak u Isy: bezczynna, pusta kolejka — sztabki wracają do magazynu
-                        if (asm.IsQueueEmpty && !asm.IsProducing && asm.Mode == Ing.MyAssemblerMode.Assembly)
-                            Sources.Add(new Inv { Block = b, I = inv0, Name = name });
-                        if (!kit) AllAssemblers.Add(b);
-                        bool learning = name.IndexOf("!learn", StringComparison.OrdinalIgnoreCase) >= 0;
-                        if (on && !kit && !learning) Assemblers.Add(b);
-                    }
+                        AddAssembler(b, inv0, name, on);
                     else if (b is Ing.IMyGasGenerator)
                     {
                         if (MakesGas(b))
@@ -553,7 +789,60 @@ namespace DaneHud
                         if (on) Reactors.Add(b);
                     }
                 }
+                // v86: jak u Isy — kontenery specjalne na WSZYSTKIM, co podłączone konektorem (statki, inne stacje),
+                // niezależnie od opcji Docked/DockedStations; wyklucza tylko [No IIM]/[No Sorting] i słowa pomijania
+                if (m.Specials && !string.IsNullOrEmpty(m.SpecialKw))
+                {
+                    var seen = new HashSet<long>(Specials.Select(s => s.Inv.Block.EntityId));
+                    foreach (var b in DockedBlocks(c, m, true).OrderBy(Ctx.NameOf, StringComparer.OrdinalIgnoreCase))
+                    {
+                        if (b.InventoryCount == 0 || !b.IsFunctional || seen.Contains(b.EntityId)) continue;
+                        string name = Ctx.NameOf(b);
+                        if (IsLocked(name)) continue;
+                        var inv0 = b.GetInventory(0) as MyInventory;
+                        if (inv0 == null || !IsSpecialName(b, inv0, name, m)) continue;
+                        Specials.Add(new Special(new Inv { Block = b, I = inv0, Name = name }));
+                    }
+                }
                 Specials.Sort((a, b2) => a.Priority.CompareTo(b2.Priority));
+            }
+
+            /// <summary>
+            /// v86: blok ze słowem „Special” w nazwie. Ładownie/konektory/kokpity jak dawniej zawsze (nie są sortowane),
+            /// pozostałe bloki (reaktory, produkcja, broń, zbiorniki...) tylko przy włączonych kontenerach specjalnych.
+            /// </summary>
+            static bool IsSpecialName(MyCubeBlock b, MyInventory inv0, string name, MagazynCfg m)
+            {
+                if (string.IsNullOrEmpty(m.SpecialKw) || name.IndexOf(m.SpecialKw, StringComparison.OrdinalIgnoreCase) < 0) return false;
+                bool other = b is Ing.IMyProductionBlock || b is Ing.IMyReactor || b is Ing.IMyGasGenerator || b is Ing.IMyGasTank || IsWeapon(b, inv0);
+                return m.Specials || !other;
+            }
+
+            void AddAssembler(MyCubeBlock b, MyInventory inv0, string name, bool on)
+            {
+                bool kit = b.BlockDefinition.Id.TypeId.ToString() == "MyObjectBuilder_SurvivalKit";
+                var asm = (Ing.IMyAssembler)b;
+                bool disasm = asm.Mode == Ing.MyAssemblerMode.Disassembly;
+                // v37: przy rozbieraniu gra bierze komponenty z wyjścia, a sztabki odkłada na wejście — odwrotnie niż przy składaniu
+                if (!disasm && b.InventoryCount > 1 && b.GetInventory(1) is MyInventory o) Sources.Add(new Inv { Block = b, I = o, Name = name, Output = true });
+                if (disasm) Sources.Add(new Inv { Block = b, I = inv0, Name = name, Output = true, Keep = id => id.TypeId.ToString() != "MyObjectBuilder_Ingot" });
+                // sprzątanie montażowni jak u Isy: bezczynna, pusta kolejka — sztabki wracają do magazynu
+                else if (asm.IsQueueEmpty && !asm.IsProducing)
+                    Sources.Add(new Inv { Block = b, I = inv0, Name = name });
+                // v37: przy pracy na wejściu zostają tylko sztabki — komponenty i inne rzeczy zatykały sloty na sztabki
+                else
+                    Sources.Add(new Inv { Block = b, I = inv0, Name = name, Keep = id => id.TypeId.ToString() == "MyObjectBuilder_Ingot" });
+                if (!kit) AllAssemblers.Add(b);
+                bool learning = name.IndexOf("!learn", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (on && !kit && !learning) Assemblers.Add(b);
+            }
+
+            /// <summary>v86: blok produkcji ustawiony jako Special — jego wyjście (sztabki, komponenty) dalej idzie do magazynu.</summary>
+            void SpecialOutputs(MyCubeBlock b, string name)
+            {
+                if (!(b is Ing.IMyProductionBlock) || b.InventoryCount < 2 || !(b.GetInventory(1) is MyInventory o)) return;
+                if (b is Ing.IMyAssembler a && a.Mode == Ing.MyAssemblerMode.Disassembly) return;
+                Sources.Add(new Inv { Block = b, I = o, Name = name, Output = true });
             }
 
             /// <summary>Sztabki w kontenerach (subtype → ilość).</summary>
@@ -609,7 +898,7 @@ namespace DaneHud
             /// Pomija: grid za konektorem z [No Sorting] / [No IIM] w nazwie (po dowolnej stronie), grid z tym słowem w nazwie,
             /// bloki, do których gracz nie ma dostępu.
             /// </summary>
-            static List<MyCubeBlock> DockedBlocks(Ctx c)
+            static List<MyCubeBlock> DockedBlocks(Ctx c, MagazynCfg m, bool all = false)
             {
                 var res = new List<MyCubeBlock>();
                 var logical = new List<VRage.Game.ModAPI.IMyCubeGrid>();
@@ -638,6 +927,7 @@ namespace DaneHud
                 foreach (var g in others)
                 {
                     if (skip.Contains(g.EntityId)) continue;
+                    if (!all && !m.DockedStations && IsStation(g)) continue;   // v39: inna baza (stacja) — jej ładowni nie ruszamy
                     foreach (var b in g.GetFatBlocks())
                     {
                         if (b == null || b.Closed || !b.HasInventory) continue;
@@ -646,6 +936,15 @@ namespace DaneHud
                     }
                 }
                 return res;
+            }
+
+            /// <summary>v39: grid (albo jego grupa mechaniczna) jest stacją.</summary>
+            static bool IsStation(MyCubeGrid g)
+            {
+                if (g.IsStatic) return true;
+                var mech = new List<VRage.Game.ModAPI.IMyCubeGrid>();
+                try { Sandbox.ModAPI.MyAPIGateway.GridGroups.GetGroup(g, VRage.Game.ModAPI.GridLinkTypeEnum.Mechanical, mech); } catch { }
+                return mech.Any(x => x.IsStatic);
             }
 
             internal static bool IsBottle(MyDefinitionId id)
@@ -738,20 +1037,28 @@ namespace DaneHud
             return null;
         }
 
+        int sortPos;   // v44: od którego źródła zaczyna następny cykl (po kolei, żadne nie czeka w nieskończoność)
+
         void Sort(World w)
         {
             var fillers = new Dictionary<MyDefinitionId, MyCubeBlock>();
-            foreach (var src in w.Sources)
+            // v44: kolejka okrężna — wcześniej każdy cykl zaczynał od pierwszego źródła, więc przy 60 rafineriach w bazach
+            // pobocznych budżet kończył się na pierwszej bazie, a druga nie oddawała sztabek
+            int n = w.Sources.Count;
+            if (n == 0) return;
+            int start = sortPos % n;
+            for (int k = 0; k < n; k++)
             {
-                if (budget <= 0) return;
+                var src = w.Sources[(start + k) % n];
+                if (budget <= 0) { sortPos = (start + k) % n; return; }
                 foreach (var item in src.I.GetItems().ToList())
                 {
-                    if (budget <= 0) return;
+                    if (budget <= 0) { sortPos = (start + k) % n; return; }
                     var id = new MyDefinitionId(item.Content.TypeId, item.Content.SubtypeId);
                     var cat = Ctx.CatOf(id);
 
                     // butle (jak u Isy): niepełna do zbiornika / generatora, który ją napełni; pełna do kontenera Bottles
-                    if (cat == ItemCat.Bottle && Plugin.ActiveProfile?.Magazyn?.FillBottles != false)
+                    if (cat == ItemCat.Bottle && cfgNow?.FillBottles != false)
                     {
                         double lvl = GasLevel(item);
                         if (lvl >= 0 && lvl < 0.99)
@@ -768,6 +1075,8 @@ namespace DaneHud
                             if (src.Block is Ing.IMyGasTank || src.Block is Ing.IMyGasGenerator) continue;
                         }
                     }
+                    // v33: składniki na wejściu kuchni (FoodProcessor to montażownia) zostają — do Food idzie tylko to, co gotowe
+                    if (cat == ItemCat.Consumable && src.Block is Ing.IMyProductionBlock && ReferenceEquals(src.I, src.Block.GetInventory(0))) continue;
                     var targets = w.Targets(cat);
                     // wyjście produkcji opróżniamy zawsze: bez kontenera danego typu — do zwykłych kontenerów (najpierw bez słowa typu)
                     if (targets == null && src.Output)
@@ -775,10 +1084,13 @@ namespace DaneHud
                     if (targets == null || targets.Count == 0 || w.IsTyped(src, cat)) continue;
                     if (src.Keep != null && src.Keep(id)) continue;
                     // zbiorniki i generatory: zostaw butle, gdy napełnianie wyłączone (gra sama je tam napełnia)
-                    if (cat == ItemCat.Bottle && Plugin.ActiveProfile?.Magazyn?.FillBottles == false && (src.Block is Ing.IMyGasTank || src.Block is Ing.IMyGasGenerator)) continue;
+                    if (cat == ItemCat.Bottle && cfgNow?.FillBottles == false && (src.Block is Ing.IMyGasTank || src.Block is Ing.IMyGasGenerator)) continue;
                     // z wyjść produkcji co kilka sekund większymi porcjami, nie po 0,4 kg co pół sekundy —
                     // tylko komponenty i sztabki (robione masowo); butle, narzędzia, amunicja wychodzą od razu
-                    if (src.Output && src.Fill < 0.5 && (cat == ItemCat.Component || cat == ItemCat.Ingot)
+                    // v37: ale co ~10 s (i od razu, gdy blok stoi) zabieramy wszystko — w modowanych montażowniach
+                    // (wyjście 20 000 L) próg 50% nie przychodził nigdy i resztki < 20 szt. zostawały na zawsze
+                    bool idle = src.Block is Ing.IMyProductionBlock pb && (pb.IsQueueEmpty || !pb.IsProducing);
+                    if (src.Output && !idle && cycle % 20 != 0 && src.Fill < 0.5 && (cat == ItemCat.Component || cat == ItemCat.Ingot)
                         && (double)item.Amount < (IsFractional(id) ? 100 : 20)) continue;
                     foreach (var dst in targets)
                     {
@@ -787,6 +1099,7 @@ namespace DaneHud
                     }
                 }
             }
+            sortPos = start;   // cały obieg zmieścił się w budżecie
         }
 
         // ------------------------------------------------------------------ rafinerie: każda ruda po równo
@@ -803,10 +1116,13 @@ namespace DaneHud
             // dlatego nadmiar NIE wraca do magazynu — rafineria zaraz wciągnęłaby go z powrotem.
             //  lista rud: najpierw kolejność z ustawień, potem rudy, których sztabek jest najmniej
             //  pełna rafineria bez pierwszej dostępnej rudy z listy robi na nią tylko tyle miejsca, ile trzeba (najwyżej 30%)
-            //  każda ruda wg listy po równo: z magazynu, a gdy tam jej nie ma — z rafinerii, które mają jej za dużo
+            //  każda ruda wg listy, udział wg prędkości rafinerii: z magazynu, a gdy tam jej nie ma — z rafinerii, które mają jej za dużo
             //  pierwsza ruda z listy, którą rafineria ma, idzie na początek jej kolejki
             var storage = w.Storage(ItemCat.Ore);
             var ins = refs.Select(r => r.GetInventory(0) as MyInventory).Where(i => i != null).ToList();
+            // v42: udział rudy wg prędkości rafinerii (Industrial z modułami dostaje więcej niż starter) — wszystkie kończą razem
+            var wt = new Dictionary<MyInventory, double>();
+            foreach (var r in refs) if (r.GetInventory(0) is MyInventory ri) wt[ri] = RefSpeed(r);
             if (ins.Count == 0) return;
             Func<MyInventory, bool> hasSpace = i => (double)i.CurrentVolume < (double)i.MaxVolume * 0.98;   // ư(inventoryFullBuffer)
 
@@ -847,24 +1163,25 @@ namespace DaneHud
             Func<MyDefinitionId, double> amount = id => total.TryGetValue(id, out var v) ? v : 0;
 
             Func<MyDefinitionId, double> inStore = id => stored.TryGetValue(id, out var v) ? v : 0;
-            // żądania idą przez sieć: nie dosypuj po kilka kg
-            Func<double, double> minMove = share => Math.Max(50, share * 0.05);
+            Func<MyInventory, double> weight = i => wt.TryGetValue(i, out var x) ? x : 1.0;
+            const double MinChunk = 50;   // plugin wysyła żądania przez sieć: nie dosypuj po kilka kg
 
-            // pierwsza ruda z listy, której jest > 100 — pełna rafineria bez niej robi na nią miejsce (od końca kolejki)
-            var top = order.FirstOrDefault(o => amount(o) > 100);
+            // pierwsza ruda z listy, której starczy po 50 kg dla każdej rafinerii — pełna rafineria bez niej robi na nią miejsce
+            var top = order.FirstOrDefault(o => amount(o) >= MinChunk * ins.Count);
             PrimaryOre = top.TypeId.IsNull ? "" : Ctx.ItemName(top);
             if (!top.TypeId.IsNull)
             {
-                double topShare = Math.Ceiling(amount(top) / ins.Count);
+                double topSum = amount(top), wAll = ins.Sum(weight);
+                Func<MyInventory, double> topShare = i => Math.Ceiling(topSum * weight(i) / wAll);
                 // tylko gdy zaraz będzie co dosypać — inaczej opróżniałaby się w kółko
-                if (topShare >= 50 && (inStore(top) >= 100 || ins.Any(i => (double)i.GetItemAmount(top) > topShare * 1.1 + 50)))
+                if (inStore(top) >= MinChunk * 2 || ins.Any(i => (double)i.GetItemAmount(top) > topShare(i) * 1.1 + MinChunk))
                     foreach (var inv in ins)
                     {
                         if (budget <= 0) break;
-                        if (hasSpace(inv) || (double)inv.GetItemAmount(top) > 0) continue;
+                        if (hasSpace(inv) || (double)inv.GetItemAmount(top) > 0 || topShare(inv) < MinChunk) continue;
                         double max = (double)inv.MaxVolume;
-                        double free = Math.Max(max * 0.05, Math.Min(max * 0.3, topShare * UnitVolume(top)));
-                        foreach (var item in inv.GetItems().Reverse<MyPhysicalInventoryItem>().ToList())
+                        double free = Math.Max(max * 0.05, Math.Min(max * 0.3, topShare(inv) * UnitVolume(top)));
+                        foreach (var item in inv.GetItems().Reverse<MyPhysicalInventoryItem>().ToList())   // od końca kolejki
                         {
                             var dst = storage.FirstOrDefault(z => z.Fill < 0.99);
                             if (dst == null || budget <= 0 || free <= max * 0.001) break;
@@ -875,27 +1192,47 @@ namespace DaneHud
                     }
             }
 
-            // każda ruda wg listy po równo
             foreach (var ore in order)
             {
                 double sum = amount(ore);
                 if (sum <= 0) continue;
-                double share = Math.Ceiling(sum / ins.Count);
-                bool fromStore = inStore(ore) >= 50;
+                // v34: mała resztka (np. 134 kg uranu na 20 rafinerii = 7 kg) idzie do tylu rafinerii, żeby każda dostała
+                // co najmniej 50 kg (albo całość do jednej), najpierw do tych, które już ją mają; pozostałe jej nie oddają
+                int k = ins.Count;
+                if (sum < MinChunk * ins.Count) k = Math.Max(1, Math.Min(ins.Count, (int)Math.Floor(sum / MinChunk)));
+                bool leftover = k < ins.Count;
+                var targets = leftover
+                    ? ins.OrderByDescending(i => (double)i.GetItemAmount(ore)).ThenBy(i => i.Entity.EntityId).Take(k).ToList()
+                    : ins;
+                double wsum = targets.Sum(weight);
+                bool fromStore = inStore(ore) >= (leftover ? 1 : MinChunk);
                 // nadmiar w rafineriach (> 10%) — tylko gdy magazyn jest pusty; bez magazynu rafineria nie wciągnie go z powrotem
                 var extra = new Dictionary<MyInventory, double>();
-                if (!fromStore)
+                if (!fromStore && !leftover)
                     foreach (var i in ins)
                     {
-                        double over = (double)i.GetItemAmount(ore) - share;
-                        if (over > minMove(share) && over > share * 0.1) extra[i] = over;
+                        double sh = Math.Ceiling(sum * weight(i) / wsum), over = (double)i.GetItemAmount(ore) - sh;
+                        if (over > Math.Max(MinChunk, sh * 0.1)) extra[i] = over;
                     }
                 if (!fromStore && extra.Count == 0) continue;
-                foreach (var inv in ins)
+                foreach (var inv in targets)
                 {
                     if (budget <= 0) return;
+                    double share = Math.Ceiling(sum * weight(inv) / wsum);
+                    double minMove = leftover ? Math.Min(MinChunk, Math.Max(1, share * 0.5)) : Math.Max(MinChunk, share * 0.05);
                     double need = share - (double)inv.GetItemAmount(ore);
-                    if (!hasSpace(inv) || need < minMove(share)) continue;
+                    if (need < minMove) continue;
+                    if (!hasSpace(inv))
+                    {
+                        if (!leftover) continue;
+                        var list = inv.GetItems();
+                        if (list.Count == 0) continue;
+                        var last = list[list.Count - 1];
+                        if (last.Content.TypeId == ore.TypeId && last.Content.SubtypeId == ore.SubtypeId) continue;
+                        var dst = storage.FirstOrDefault(z => z.Fill < 0.99);
+                        if (dst != null) Move(inv, last, dst.I, Math.Min((double)last.Amount, need * 1.2), T("miejsce dla ", "room for ") + Ctx.ItemName(ore));
+                        continue;   // dosypiemy w następnym cyklu
+                    }
                     if (fromStore)
                     {
                         foreach (var src in storage)
@@ -903,7 +1240,7 @@ namespace DaneHud
                             if (need <= 1 || budget <= 0) break;
                             foreach (var item in src.I.GetItems().Where(z => z.Content.TypeId == ore.TypeId && z.Content.SubtypeId == ore.SubtypeId).ToList())
                             {
-                                need -= Move(src.I, item, inv, need, T("równy podział rudy", "ore balancing"));
+                                need -= Move(src.I, item, inv, need, T("podział rudy", "ore balancing"));
                                 if (need <= 1) break;
                             }
                         }
@@ -911,11 +1248,11 @@ namespace DaneHud
                     }
                     foreach (var from in extra.Keys.ToList())
                     {
-                        if (need < 50 || budget <= 0) break;
-                        if (extra[from] < 50) continue;
+                        if (need < MinChunk || budget <= 0) break;
+                        if (extra[from] < MinChunk) continue;
                         var item = from.GetItems().FirstOrDefault(z => z.Content.TypeId == ore.TypeId && z.Content.SubtypeId == ore.SubtypeId);
                         if (item.Amount <= 0) continue;
-                        double a = Move(from, item, inv, Math.Min(need, extra[from]), T("równy podział rudy", "ore balancing"));
+                        double a = Move(from, item, inv, Math.Min(need, extra[from]), T("podział rudy", "ore balancing"));
                         need -= a; extra[from] -= a;
                     }
                 }
@@ -1213,7 +1550,7 @@ namespace DaneHud
         readonly Dictionary<long, KeyValuePair<double, DateTime>> asmProgress = new Dictionary<long, KeyValuePair<double, DateTime>>();
 
         /// <summary>
-        /// Autocrafting według tych samych zasad co Isy's Inventory Manager (własna implementacja):
+        /// Autocrafting według tych samych zasad co Isy's Inventory Manager (wzorowane na jego skrypcie, napisane od nowa):
         ///  brak = chciane − jest; kolejkuje tylko, gdy przedmiotu nie ma w żadnej kolejce,
         ///     gdy jest już dość — zdejmuje go z kolejek
         ///  brakującą ilość dzieli po równo na wszystkie montażownie, które umieją ją zrobić (na początek kolejki)
@@ -1224,7 +1561,8 @@ namespace DaneHud
         {
             AsmWarning = "";
             if (m.Quotas == null || w.Assemblers.Count == 0) return;
-            var items = c.Items(false);
+            // v86: jak Isy — zapas liczony także z podłączonych gridów (statki, stacje)
+            var items = w.ConnectedBlocks.Count > 0 ? Ctx.CountItems(c.Blocks.Concat(w.ConnectedBlocks).Concat(w.Specials.Select(s => s.Inv.Block)).Distinct()) : c.Items(false);
             var asms = w.Assemblers.Where(a => !w.IsLocked(Ctx.NameOf(a))).Select(a => (Ing.IMyAssembler)a).ToList();
             if (asms.Count == 0) return;
             var now = DateTime.UtcNow;
@@ -1282,6 +1620,7 @@ namespace DaneHud
             {
                 if (quota.Amount <= 0) continue;
                 if (!MyDefinitionId.TryParse(quota.Id, out MyDefinitionId id)) continue;
+                if (!Ctx.ItemExists(id)) continue;   // v80: przedmiot z usuniętego modu
                 var bp = BlueprintFor(id);
                 if (bp == null) continue;
                 double perRun = 1;
@@ -1289,7 +1628,7 @@ namespace DaneHud
                 inQueue.TryGetValue(bp.Id, out var queuedRuns);
                 QueuedNow[quota.Id] = queuedRuns * perRun;
                 if (quota.Priority) prio.Add(bp.Id);
-                double have = Math.Ceiling(stock(id));
+                double have = Math.Floor(stock(id) + 1e-6);   // v37: jak na HUD (Floor) — Ceiling przy 19999,4 dawał „jest 20000” i kolejka stała
                 double wanted = quota.Amount;
 
                 // jest dość, a plugin to kolejkował — zdejmij z kolejek

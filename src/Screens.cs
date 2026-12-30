@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -119,6 +119,7 @@ namespace DaneHud
         int selElem = -1;
         int addIdx = 2;                 // pozycja w ElementCfg.AddOrder
         int loadIdx = 0;
+        static List<Ctx.GridEntry> gridSources;   // v38: gridy znalezione przyciskiem „Szukaj”
 
         internal static MainScreen Open;
 
@@ -126,6 +127,7 @@ namespace DaneHud
         {
             Open = this;
             this.cfg = cfg;
+            try { gridSources = Ctx.FindGrids(0); } catch (Exception e) { Plugin.LogOnce("findgrids", e); gridSources = null; }
             EnabledBackgroundFade = true;
 
             // siedzisz w gridzie: edytujesz jego ustawienia (pierwszy raz = kopia szablonu)
@@ -164,6 +166,13 @@ namespace DaneHud
 
         void Redraw() { Plugin.Dirty = true; RecreateControls(false); }
 
+        /// <summary>v45: odległość grida z ustawieniami, gdy jest w zasięgu.</summary>
+        static string NearInfo(GridProfile g)
+        {
+            var e = gridSources?.FirstOrDefault(x => x.Id == g.GridId);
+            return e == null || (g.GridId == Plugin.GridId && Plugin.Seated) ? "" : "  " + Fmt.Distance(e.Dist);
+        }
+
         static string ProfileName(GridProfile g) =>
             T("Grid: ", "Grid: ") + (string.IsNullOrEmpty(g.GridName) ? "?" : g.GridName) + (g.GridId == Plugin.GridId && Plugin.Seated ? T("  (tu siedzisz)", "  (you are here)") : "");
 
@@ -177,13 +186,19 @@ namespace DaneHud
             const float lx = -0.44f;
             float y = -0.385f;
             var profiles = new List<string> { T("Domyślne (gridy bez własnych ustawień)", "Default (grids without own settings)") };
-            profiles.AddRange(cfg.Grids.Select(ProfileName));
+            profiles.AddRange(cfg.Grids.Select(p => ProfileName(p) + NearInfo(p)));
+            // v45: gridy w zasięgu bez własnych ustawień — wybór tworzy ich ustawienia (logistyka bazy alta bez latania do niej)
+            var fresh = (gridSources ?? new List<Ctx.GridEntry>()).Where(e => cfg.FindProfileNoFix(e.Id, e.Name) == null).ToList();
+            profiles.AddRange(fresh.Select(e => T("+ nowy: ", "+ new: ") + e.Name + "  " + Fmt.Distance(e.Dist) + (e.Static ? "" : T("  (statek)", "  (ship)"))));
             Label(lx, y, T("Ustawienia dla:", "Settings for:"), 0.75f);
             Combo(lx + 0.14f, y, 0.42f, profiles, editing == null ? 0 : cfg.Grids.IndexOf(editing) + 1, v =>
             {
-                editing = v == 0 ? null : cfg.Grids[v - 1];
+                if (v == 0) editing = null;
+                else if (v <= cfg.Grids.Count) editing = cfg.Grids[v - 1];
+                else { var e = fresh[v - 1 - cfg.Grids.Count]; editing = cfg.CreateProfile(e.Id, e.Name); }
                 sel = 0; selElem = -1; Redraw();
             });
+            Button(0.355f, y - 0.05f, T("Skróty klawiszowe...", "Hotkeys..."), () => MyGuiSandbox.AddScreen(new HotkeyScreen(cfg)), 0.19f, 0.034f);   // v60: nad językiem
             Label(0.16f, y, T("Język:", "Language:"), 0.75f);
             Combo(0.26f, y, 0.19f, new[] { "Polski", "English" }, cfg.Language, v => { cfg.Language = v; Redraw(); });
 
@@ -278,7 +293,31 @@ namespace DaneHud
             Label(lx, y, T("Czcionka:", "Font:"), 0.72f);
             Combo(lx + 0.15f, y, 0.27f, WindowCfg.FontNames, win.Font, v => win.Font = v); y += row;
             Label(lx, y, T("Styl tekstu:", "Text style:"), 0.72f);
-            Combo(lx + 0.15f, y, 0.27f, WindowCfg.StyleNames, win.Style, v => win.Style = v); y += row * 1.15f;
+            Combo(lx + 0.15f, y, 0.27f, WindowCfg.StyleNames, win.Style, v => win.Style = v); y += row;
+
+            // v38: dane okna z innego grida (baza 2, baza alta...) — wszystkie elementy okna czytaja ten grid
+            Label(lx, y, T("Dane z:", "Data from:"), 0.72f);
+            var src = new List<string> { T("grid, w którym siedzisz", "the grid you sit in") };
+            var found = gridSources ?? new List<Ctx.GridEntry>();
+            int cur = 0;
+            if (win.SourceGridId != 0 || !string.IsNullOrEmpty(win.SourceGridName))
+            {
+                int k = found.FindIndex(g => g.Id == win.SourceGridId);
+                if (k < 0) k = found.FindIndex(g => g.Name == win.SourceGridName);
+                if (k < 0) { src.Add(win.SourceGridName + T("  (nie widać)", "  (not visible)")); cur = 1; }
+                else cur = -(k + 1);   // ustawione nizej, po offset
+            }
+            int offset = src.Count;
+            if (cur < 0) cur = offset + (-cur - 1);
+            src.AddRange(found.Select(g => g.Name + "  " + Fmt.Distance(g.Dist) + (g.Static ? "" : T("  (statek)", "  (ship)"))));
+            Combo(lx + 0.15f, y, 0.19f, src, cur, v =>
+            {
+                if (v == 0) { win.SourceGridId = 0; win.SourceGridName = ""; }
+                else if (v >= offset) { var g = found[v - offset]; win.SourceGridId = g.Id; win.SourceGridName = g.Name; }
+                Redraw();
+            });
+            Button(lx + 0.395f, y, T("Szukaj", "Search"), () => { gridSources = Ctx.FindGrids(0); Redraw(); }, 0.075f);
+            y += row * 1.15f;
 
             int idx = sel;
             Button(-0.335f, y, T("Położenie, rozmiar, tło...", "Position, size, background..."), () => MyGuiSandbox.AddScreen(new LayoutScreen(cfg, win, idx, this)), 0.205f);
@@ -302,7 +341,7 @@ namespace DaneHud
             Check(lx, y, T("Ładownie na żywo (wirtualny terminal)", "Live cargo (virtual terminal)"), cfg.LiveInventory, v => cfg.LiveInventory = v); y += row * 0.75f;
             Label(lx + 0.035f, y, T("Serwer przysyła zawartość ładowni jak przy otwartym K.", "The server sends cargo contents as if K was open."), 0.64f); y += row * 0.5f;
             Label(lx + 0.035f, y, T("Wyłączone: dane odświeżą się dopiero po otwarciu terminala.", "Off: data refreshes only after opening the terminal."), 0.64f);
-
+            y += row * 0.75f;
             // ---------------------------------------------------------------- elementy okna (prawa kolumna)
             const float rx = 0.02f;
             float ry = -0.225f;
@@ -497,7 +536,7 @@ namespace DaneHud
             (T("Żółty", "Yellow"), "FFD21E"), (T("Czerwony", "Red"), "FF4040"), (T("Szary", "Grey"), "A0A0A0"), (T("Czarny", "Black"), "000000"),
         };
 
-        public ColorScreen(string name, Func<string> get, Action<string> set) : base(new Vector2(0.5f, 0.52f))
+        public ColorScreen(string name, Func<string> get, Action<string> set) : base(new Vector2(0.5f, 0.66f))
         {
             this.name = name; this.get = get; this.set = set;
             start = get();
@@ -511,12 +550,23 @@ namespace DaneHud
         public override void RecreateControls(bool constructor)
         {
             base.RecreateControls(constructor);
+            syncs.Clear(); hexBox = null;
             AddCaption(T("Kolor: ", "Color: ") + name);
-            const float x = -0.22f, sx = -0.15f, sw = 0.3f;
-            float y = -0.15f;
-            Label(x, y, "R"); Slider(sx, y, sw, 0, 255, c.R, "{0}", 0, v => { c.R = (byte)v; Apply(); }); y += 0.05f;
-            Label(x, y, "G"); Slider(sx, y, sw, 0, 255, c.G, "{0}", 0, v => { c.G = (byte)v; Apply(); }); y += 0.05f;
-            Label(x, y, "B"); Slider(sx, y, sw, 0, 255, c.B, "{0}", 0, v => { c.B = (byte)v; Apply(); }); y += 0.06f;
+            const float x = -0.22f, sx = -0.19f, sw = 0.25f;
+            float y = -0.17f;
+            // v61: suwak + pole do wpisania liczby (0–255), aktualizują się nawzajem; kod szesnastkowy
+            Channel(x, sx, sw, y, "R", () => c.R, v => c.R = v); y += 0.05f;
+            Channel(x, sx, sw, y, "G", () => c.G, v => c.G = v); y += 0.05f;
+            Channel(x, sx, sw, y, "B", () => c.B, v => c.B = v); y += 0.05f;
+            Label(x, y, T("Kod:", "Hex:"), 0.7f);
+            hexBox = TextBox(sx, y, 0.12f, WindowCfg.ToHex(c), 7, v =>
+            {
+                var t = (v ?? "").Trim().TrimStart('#');
+                if (t.Length != 6 || updating) return;
+                var nc = WindowCfg.ParseColor(t, c);
+                c = nc; Apply(); Sync(null);
+            });
+            y += 0.06f;
             var presets = Presets;
             for (int i = 0; i < presets.Length; i++)
             {
@@ -528,21 +578,101 @@ namespace DaneHud
                     RecreateControls(false);
                 }, 0.1f);
             }
-            Button(0f, 0.21f, T("Zapisz", "Save"), () => { saved = true; Plugin.Cfg?.Save(); CloseScreen(false); });
+            // v61: zapamiętane kolory
+            y += 0.105f;
+            var cfgS = Plugin.Cfg;
+            swatches.Clear();
+            if (cfgS != null)
+            {
+                Label(x, y, T("Twoje kolory:", "Your colors:"), 0.66f);
+                Button(0.12f, y, T("Zapamiętaj ten kolor", "Remember this color"), () =>
+                {
+                    var hx = WindowCfg.ToHex(c);
+                    cfgS.SavedColors.Remove(hx);
+                    cfgS.SavedColors.Insert(0, hx);
+                    while (cfgS.SavedColors.Count > 8) cfgS.SavedColors.RemoveAt(cfgS.SavedColors.Count - 1);
+                    cfgS.Save();
+                    RecreateControls(false);
+                }, 0.2f, 0.034f);
+                y += 0.05f;
+                if (cfgS.SavedColors.Count == 0) Label(x, y, T("(brak — ustaw kolor i kliknij „Zapamiętaj”)", "(none — set a color and click \"Remember\")"), 0.6f);
+                for (int i = 0; i < cfgS.SavedColors.Count; i++)
+                {
+                    var hx = cfgS.SavedColors[i];
+                    float bx = -0.175f + (i % 4) * 0.11f, by = y + (i / 4) * 0.05f;
+                    Button(bx - 0.008f, by, "   " + hx, () => { c = WindowCfg.ParseColor(hx, Color.White); Apply(); RecreateControls(false); }, 0.085f, 0.036f);
+                    Button(bx + 0.044f, by, "x", () => { cfgS.SavedColors.Remove(hx); cfgS.Save(); RecreateControls(false); }, 0.018f, 0.036f);
+                    swatches.Add(new KeyValuePair<Vector2, Color>(new Vector2(bx - 0.04f, by), WindowCfg.ParseColor(hx, Color.White)));
+                }
+            }
+            Button(0f, 0.3f, T("Zapisz", "Save"), () => { saved = true; Plugin.Cfg?.Save(); CloseScreen(false); });
         }
 
         void Apply() { set(WindowCfg.ToHex(c)); Plugin.Dirty = true; }
+
+        MyGuiControlTextbox hexBox;
+        readonly List<KeyValuePair<Vector2, Color>> swatches = new List<KeyValuePair<Vector2, Color>>();   // próbki na przyciskach zapisanych kolorów
+        readonly List<Action> syncs = new List<Action>();
+        bool updating;
+
+        void Channel(float lx, float sx, float sw, float y, string name, Func<byte> get, Action<byte> setC)
+        {
+            Label(lx, y, name);
+            var sl = new MyGuiControlSlider(new Vector2(sx, y), 0, 255, sw, get(), null, null, 0, 0.7f, 0.07f,
+                "White", null, MyGuiControlSliderStyleEnum.Default, MyGuiDrawAlignEnum.HORISONTAL_LEFT_AND_VERTICAL_CENTER, true, true);
+            sl.Value = get();
+            Controls.Add(sl);
+            var tb = new MyGuiControlTextbox(new Vector2(sx + sw + 0.015f, y), get().ToString(), 3)
+            {
+                OriginAlign = MyGuiDrawAlignEnum.HORISONTAL_LEFT_AND_VERTICAL_CENTER,
+            };
+            tb.Size = new Vector2(0.065f, tb.Size.Y);
+            Controls.Add(tb);
+            sl.ValueChanged += s =>
+            {
+                if (updating) return;
+                setC((byte)Math.Round(s.Value)); Apply(); Sync(sl);
+            };
+            tb.TextChanged += t =>
+            {
+                if (updating) return;
+                int v;
+                if (!int.TryParse((t.Text ?? "").Trim(), out v)) return;
+                setC((byte)Math.Max(0, Math.Min(255, v))); Apply(); Sync(tb);
+            };
+            syncs.Add(() =>
+            {
+                if (Math.Abs(sl.Value - get()) > 0.5f) sl.Value = get();
+                if (tb.Text != get().ToString() && !tb.HasFocus) tb.Text = get().ToString();
+            });
+        }
+
+        // po zmianie jednej kontrolki — pozostałe pokazują nową wartość
+        void Sync(MyGuiControlBase from)
+        {
+            updating = true;
+            try
+            {
+                foreach (var s in syncs) s();
+                if (hexBox != null && from != hexBox && !hexBox.HasFocus) hexBox.Text = WindowCfg.ToHex(c);
+            }
+            finally { updating = false; }
+        }
 
         public override bool Draw()
         {
             if (!base.Draw()) return false;
             try
             {
-                var pos = GetPosition() + new Vector2(0.17f, -0.1f);
-                MyGuiManager.DrawSpriteBatch(@"Textures\GUI\Blank.dds", pos, new Vector2(0.06f, 0.08f), c,
+                // v61: mniejszy podgląd z prawej (nie zasłania liczb), przykład tekstu nad „Zapisz”
+                var pos = GetPosition() + new Vector2(0.205f, -0.12f);
+                MyGuiManager.DrawSpriteBatch(@"Textures\GUI\Blank.dds", pos, new Vector2(0.035f, 0.045f), c,
                     MyGuiDrawAlignEnum.HORISONTAL_CENTER_AND_VERTICAL_CENTER, false, true);
-                MyGuiManager.DrawString("Debug", T("Przykład 123", "Example 123"), pos + new Vector2(0f, 0.07f), 0.7f, c,
+                MyGuiManager.DrawString("Debug", T("Przykład 123", "Example 123"), GetPosition() + new Vector2(0.205f, -0.075f), 0.5f, c,
                     MyGuiDrawAlignEnum.HORISONTAL_CENTER_AND_VERTICAL_CENTER);
+                foreach (var sw in swatches)
+                    MyGuiManager.DrawSpriteBatch(@"Textures\GUI\Blank.dds", GetPosition() + sw.Key, new Vector2(0.014f, 0.022f), sw.Value,
+                        MyGuiDrawAlignEnum.HORISONTAL_CENTER_AND_VERTICAL_CENTER, false, true);
             }
             catch { }
             return true;
@@ -799,6 +929,20 @@ namespace DaneHud
                         Number(vx + 0.16f, y, 0.12f, e.Quota, v => e.Quota = Math.Max(0, v)); y += row;
                     }
                     LinesBox(T("Ile rud (0 = wszystkie):", "How many ores (0 = all):"));
+                    // v61: które kolumny
+                    C(T("Kolumny „1x”: jedna rafineria (ilość, czas)", "Columns \"1x\": one refinery (amount, time)"), !e.CalcNoOne, v => e.CalcNoOne = !v);
+                    C(T("Kolumny „wszystkie”: cała baza (ilość, czas)", "Columns \"all\": whole base (amount, time)"), !e.CalcNoAll, v => e.CalcNoAll = !v);
+                    C(T("Kolumna „na 1 h”: sztabki na godzinę ze wszystkich rafinerii", "Column \"per 1 h\": ingots per hour from all refineries"), e.CalcPerHour, v => e.CalcPerHour = v);
+                    // v87: ruda w obróbce i bonus serwera
+                    Check(x, y, T("Ruda, którą rafinerie teraz przerabiają (symbol w kolorze)", "Ore the refineries are processing now (colored symbol)"), e.CalcActive, v => e.CalcActive = v);
+                    Button(vx + 0.26f, y, T("Kolor...", "Color..."), () => MyGuiSandbox.AddScreen(new ColorScreen(T("Ruda w obróbce", "Ore in progress"), () => e.ActiveColor, v => e.ActiveColor = v)), 0.1f); y += row;
+                    C(T("Wiersz „bonus serwera” pod nagłówkiem", "\"Server bonus\" line under the header"), !e.CalcNoBonus, v => e.CalcNoBonus = !v);
+                    var gc = Plugin.Cfg;
+                    Label(x, y, T("Bonus ręcznie, % prędkość / uzysk:", "Manual bonus, % speed / yield:"));
+                    Number(vx, y, 0.08f, gc.BonusSpeedPct, v => gc.BonusSpeedPct = (int)Math.Max(-90, Math.Min(500, v)));
+                    Number(vx + 0.1f, y, 0.08f, gc.BonusYieldPct, v => gc.BonusYieldPct = (int)Math.Max(-90, Math.Min(500, v))); y += row;
+                    Hint(T("Ręczny bonus działa, dopóki skrypt PB rafinerii go nie zmierzy (kilka minut pracy); potem liczy się zmierzony. Uzysk wychodzi za niski, gdy montażownie biorą sztabki prosto z rafinerii. Wspólny dla wszystkich baz.",
+                           "The manual bonus is used until the refinery PB script measures it (a few minutes of work); then the measured one counts. The yield reads low while assemblers take ingots straight from refineries. Shared by all bases."));
 
                     Label(x, y, T("Pokazywane rafinerie:", "Refineries shown:")); y += row * 0.9f;
                     var kinds = Ctx.RefineryKinds();

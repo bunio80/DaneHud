@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -19,6 +19,8 @@ namespace DaneHud
         public string[] Cols;
         public float First;                      // RowKind.Cols: szerokość 1. kolumny (część okna, 0 = domyślna)                    // RowKind.Cols: 1. kolumna do lewej, reszta do prawej w równych kolumnach
         public bool Center, AlignRight;
+        public string Prefix;                    // v87: RowKind.Cols — początek 1. kolumny we własnym kolorze (symbol aktywnej rudy)
+        public Color PrefixColor;
     }
 
     /// <summary>Zamienia elementy okna na wiersze do narysowania.</summary>
@@ -28,8 +30,20 @@ namespace DaneHud
         readonly List<Row> rows = new List<Row>();
         readonly Color text, value, bar, warn, title, good;
 
+        readonly WindowCfg win;
+        // v40: wygładzanie (~15 s), żeby czas baterii i paliwa nie skakał
+        static readonly Dictionary<long, double> emaBatt = new Dictionary<long, double>(), emaFuel = new Dictionary<long, double>();
+        static double Ema(Dictionary<long, double> d, long id, double v)
+        {
+            double o;
+            if (!d.TryGetValue(id, out o)) o = v; else o += (v - o) * 0.04;
+            d[id] = o;
+            return o;
+        }
+
         RowBuilder(WindowCfg w)
         {
+            win = w;
             text = WindowCfg.ParseColor(w.TextColor, Color.White);
             value = WindowCfg.ParseColor(w.ValueColor, Color.White);
             bar = WindowCfg.ParseColor(w.BarColor, Color.White);
@@ -64,11 +78,19 @@ namespace DaneHud
 
         static int Limit(ElementCfg e, int count) => e.MaxLines > 0 ? Math.Min(e.MaxLines, count) : count;
 
-        public static List<Row> Build(WindowCfg w, Ctx ctx)
+        public static List<Row> Build(WindowCfg w, Ctx ctx) => Build(w, ctx, null);
+
+        /// <summary>v38: okno z jednym ostrzezeniem (np. grid zrodlowy poza zasiegiem).</summary>
+        public static List<Row> Message(WindowCfg w, string text) { var b = new RowBuilder(w); b.Text(text, b.warn); return b.rows; }
+
+        /// <summary>v36: only = tylko elementy tego rodzaju (null = wszystkie); gdy żadnego nie ma — null (okno się nie rysuje).</summary>
+        public static List<Row> Build(WindowCfg w, Ctx ctx, ElementKind? only)
         {
+            if (only.HasValue && !w.Elements.Any(x => x.Kind == only.Value)) return null;
             var b = new RowBuilder(w);
             foreach (var e in w.Elements)
             {
+                if (only.HasValue && e.Kind != only.Value) continue;
                 try { b.Element(e, ctx); }
                 catch (Exception ex) { b.Text(ElementCfg.KindName(e.Kind) + T(": błąd", ": error"), b.warn); Plugin.LogOnce("element " + e.Kind, ex); }
             }
@@ -109,6 +131,7 @@ namespace DaneHud
                 case ElementKind.Property: Property(e, c); break;
                 case ElementKind.Queue: Queue(e, c); break;
                 case ElementKind.Magazyn: MagazynState(e); break;
+                case ElementKind.LogisticsLight: LogisticsLight(); break;
                 case ElementKind.RefineryCalc: RefineryCalc(e, c); break;
                 case ElementKind.ProductionCalc: ProductionCalc(e, c); break;
             }
@@ -208,17 +231,24 @@ namespace DaneHud
         void PowerTime(Ctx c)
         {
             var p = c.Power;
-            double net = p.BattOut - p.BattIn;
+            long gid = c.Grid?.EntityId ?? 0;
             if (p.Batteries > 0)
             {
-                if (net > 0.0001) Pair(T("Czas baterii:", "Battery time:"), Fmt.Time(p.BattStored / net * 3600.0), p.BattStored / net < 0.5 ? warn : value);
-                else if (net < -0.0001) Pair(T("Baterie:", "Batteries:"), T("ładowanie, pełne za ", "charging, full in ") + Fmt.Time((p.BattStoredMax - p.BattStored) / -net * 3600.0));
-                else Pair(T("Baterie:", "Batteries:"), T("bez poboru", "idle"));
+                // v40: tylko czas do rozładowania (wygładzony); pełne baterie z przepływem WE≈WY to nie rozładowanie
+                double net = Ema(emaBatt, gid, p.BattOut - p.BattIn);
+                double pct = p.BattStoredMax > 0 ? p.BattStored / p.BattStoredMax * 100.0 : 0;
+                if (net > Math.Max(0.01, p.BattMaxOut * 0.01))
+                    Pair(T("Czas baterii:", "Battery time:"), Fmt.Time(p.BattStored / net * 3600.0), p.BattStored / net < 0.5 ? warn : value);
+                else
+                    Pair(T("Czas baterii:", "Battery time:"), pct.ToString("0") + "%");
             }
             if (p.Reactors > 0)
             {
-                string fuel = Fmt.Amount(p.UraniumKg);
-                if (p.ReactorFuelRate > 1e-9) Pair(T("Paliwo reaktorów:", "Reactor fuel:"), fuel + " = " + Fmt.Time(p.UraniumKg / p.ReactorFuelRate));
+                // v40: paliwo w całej bazie (skrypt dorzuca je do reaktorów), czas z wygładzonego zużycia
+                double kg = p.HasFuel ? Math.Max(p.FuelBaseKg, p.UraniumKg) : p.UraniumKg;
+                double rate = Ema(emaFuel, gid, p.ReactorFuelRate);
+                string fuel = Fmt.Amount(kg);
+                if (rate > 1e-9) Pair(T("Paliwo reaktorów:", "Reactor fuel:"), fuel + " = " + Fmt.Time(kg / rate), kg / rate < 86400 ? warn : value);
                 else Pair(T("Paliwo reaktorów:", "Reactor fuel:"), fuel);
             }
             if (p.Batteries == 0 && p.Reactors == 0) Text(T("Czas zasilania: brak baterii i reaktorów", "Power time: no batteries or reactors"), text);
@@ -234,12 +264,15 @@ namespace DaneHud
             if (p.Others > 0) Pair(T($"Inne źródła ({p.Others}):", $"Other sources ({p.Others}):"), Fmt.Power(p.OtherCur) + " / " + Fmt.Power(p.OtherMax));
             if (p.Batteries > 0)
             {
-                Pair(T($"Baterie ({p.Batteries}):", $"Batteries ({p.Batteries}):"), T("WE ", "IN ") + Fmt.Power(p.BattIn) + T(" / WY ", " / OUT ") + Fmt.Power(p.BattOut));
-                Pair(T("   Zapas:", "   Stored:"), Fmt.Energy(p.BattStored) + " / " + Fmt.Energy(p.BattStoredMax));
+                // v40: nagłówek = zapas (WE/WY są niżej)
+                double pct = p.BattStoredMax > 0 ? p.BattStored / p.BattStoredMax * 100.0 : 0;
+                Pair(T($"Baterie ({p.Batteries}):", $"Batteries ({p.Batteries}):"), Fmt.Energy(p.BattStored) + " / " + Fmt.Energy(p.BattStoredMax) + " (" + pct.ToString("0") + "%)");
                 Pair(T("   Wyjście:", "   Output:"), Fmt.Power(p.BattOut) + " / " + Fmt.Power(p.BattMaxOut));
                 Pair(T("   Wejście:", "   Input:"), Fmt.Power(p.BattIn) + " / " + Fmt.Power(p.BattMaxIn));
             }
-            Pair(T("Razem:", "Total:"), Fmt.Power(p.ProdCur) + " / " + Fmt.Power(p.ProdMax));
+            // v40: „Razem” tylko, gdy okno nie ma już wiersza „Moc” (to ta sama liczba)
+            if (win == null || !win.Elements.Any(e => e.Kind == ElementKind.PowerSummary))
+                Pair(T("Razem:", "Total:"), Fmt.Power(p.ProdCur) + " / " + Fmt.Power(p.ProdMax));
         }
 
         void PowerBalance(Ctx c)
@@ -252,14 +285,21 @@ namespace DaneHud
             if (p.Ions > 0) Pair(T($"Silniki jonowe ({p.Ions}):", $"Ion thrusters ({p.Ions}):"), Fmt.Power(p.IonCur) + " / " + Fmt.Power(p.IonMax));
             if (p.Atmos > 0) Pair(T($"Silniki atmosf. ({p.Atmos}):", $"Atmo thrusters ({p.Atmos}):"), Fmt.Power(p.AtmoCur) + " / " + Fmt.Power(p.AtmoMax));
             if (p.ElecThrOthers > 0) Pair(T($"Inne silniki ({p.ElecThrOthers}):", $"Other thrusters ({p.ElecThrOthers}):"), Fmt.Power(p.ElecThrOtherCur) + " / " + Fmt.Power(p.ElecThrOtherMax));
+            // v79: broń: teraz / maks. (maks. z WeaponCore)
+            if (p.Weapons > 0) Pair(T($"Działa ({p.Weapons}):", $"Weapons ({p.Weapons}):"), Fmt.Power(p.WeapCur) + " / " + Fmt.Power(p.WeapMax));
             Pair(T("Reszta odbiorników:", "Other consumers:"), Fmt.Power(p.OtherLoad));
             if (p.BattIn > 0.0001) Pair(T("Ładowanie baterii:", "Battery charging:"), Fmt.Power(p.BattIn));
             double thrMax = p.IonMax + p.AtmoMax + p.ElecThrOtherMax;
+            double avail = maxNoBatt + p.BattMaxOut;
             if (thrMax > 0)
             {
-                double need = thrMax + p.OtherLoad;
-                double avail = maxNoBatt + p.BattMaxOut;
+                double need = thrMax + p.OtherLoad + p.WeapCur;
                 Pair(T("Pełny ciąg potrzebuje:", "Full thrust needs:"), Fmt.Power(need) + " / " + Fmt.Power(avail), need > avail ? warn : value);
+            }
+            if (p.Weapons > 0)
+            {
+                double needAll = thrMax + p.OtherLoad + p.WeapMax;
+                Pair(T("Ciąg + działa maks.:", "Thrust + weapons max:"), Fmt.Power(needAll) + " / " + Fmt.Power(avail), needAll > avail ? warn : value);
             }
         }
 
@@ -496,6 +536,18 @@ namespace DaneHud
             if (groups.Count == 0) { Text(T("Rafinerie: brak", "Refineries: none"), text); return; }
             Dictionary<string, ItemAmount> stock = e.FromStock ? c.Items(false) : null;
             float firstW = e.FromStock ? 0.26f : 0.12f;
+            // v87: rudy, które rafinerie teraz przerabiają (pierwsza pozycja wejścia pracującej rafinerii)
+            var active = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (e.CalcActive)
+                foreach (var b in c.Blocks)
+                    try
+                    {
+                        if (!(b is Ing.IMyRefinery rf) || !rf.IsProducing || b.InventoryCount == 0) continue;
+                        var it = (b.GetInventory(0) as Sandbox.Game.MyInventory)?.GetItems();
+                        if (it != null && it.Count > 0 && it[0].Content != null && it[0].Content.TypeId.ToString() == "MyObjectBuilder_Ore") active.Add(it[0].Content.SubtypeName);
+                    }
+                    catch { }
+            var activeCol = WindowCfg.ParseColor(e.ActiveColor, new Color(80, 200, 255));
             bool firstGroup = true;
             foreach (var g in groups)
             {
@@ -504,10 +556,22 @@ namespace DaneHud
                 bool many = g.Count > 1;
                 // nazwa bloku (też z modów), średnia prędkość i uzysk z modułami
                 Pair(g.Name, "x" + g.Speed.ToString("0.##", CultureInfo.InvariantCulture) + "  " + Math.Round(g.Yield * 100) + "%", title);
+                // v87: bonus serwera wliczony w liczby okna — skąd jest
+                if (g.BonusSrc > 0 && !e.CalcNoBonus)
+                    Pair(T("  bonus serwera", "  server bonus") + (g.BonusSrc == 1 ? T(" (zmierzony)", " (measured)") : T(" (ręczny)", " (manual)")),
+                        T("prędk. ", "speed ") + BonusPct(g.BonusSpeed) + T("  uzysk ", "  yield ") + BonusPct(g.BonusYield), text);
                 string head = e.FromStock ? T("Ruda w bazie", "Ore in base") : Fmt.Amount(fixedOre);
                 string tm = T("czas", "time");
-                if (many) ColsW(firstW, text, title, head, "1x", tm, g.Count + "x", tm);
-                else ColsW(firstW, text, title, head, "1x", tm);
+                // v61: kolumny do wyboru: 1x, wszystkie (Nx), na 1 h
+                bool showOne = !e.CalcNoOne || (!many && e.CalcNoAll);
+                bool showAll = many && !e.CalcNoAll;
+                bool showHour = e.CalcPerHour;
+                if (!showOne && !showAll && !showHour) showOne = true;
+                var hc = new List<string> { head };
+                if (showOne) { hc.Add("1x"); hc.Add(tm); }
+                if (showAll) { hc.Add(g.Count + "x"); hc.Add(tm); }
+                if (showHour) hc.Add(T("na 1 h", "per 1 h"));
+                ColsW(firstW, text, title, hc.ToArray());
                 double sumOne = 0, sumAll = 0;
                 int lines = 0, shown = 0;
                 foreach (var o in g.Ores)
@@ -528,15 +592,24 @@ namespace DaneHud
                     if (e.MaxLines > 0 && lines >= e.MaxLines) continue;
                     lines++;
                     string label = Fmt.Symbol(o.Ore) + (stock != null ? "  " + Fmt.Amount(ore) : "");
-                    if (many) ColsW(firstW, text, value, label, Ingots(o, runs, g.Yield), CalcTime(tOne), Ingots(o, runs, g.AllYield), CalcTime(tAll));
-                    else ColsW(firstW, text, value, label, Ingots(o, runs, g.Yield), CalcTime(tOne));
+                    bool act = active.Contains(o.Ore);
+                    if (act) label = stock != null ? "  " + Fmt.Amount(ore) : "";   // v87: symbol osobno, w kolorze
+                    var rc = new List<string> { label };
+                    if (showOne) { rc.Add(Ingots(o, runs, g.Yield)); rc.Add(CalcTime(tOne)); }
+                    if (showAll) { rc.Add(Ingots(o, runs, g.AllYield)); rc.Add(CalcTime(tAll)); }
+                    if (showHour) rc.Add(o.SecondsPerRun > 0 ? Ingots(o, 3600.0 * g.SumSpeed / o.SecondsPerRun, g.AllYield) : "-");   // wszystkie rafinerie tej rudy przez godzinę
+                    ColsW(firstW, text, value, rc.ToArray());
+                    if (act) { var lr = rows[rows.Count - 1]; lr.Prefix = Fmt.Symbol(o.Ore); lr.PrefixColor = activeCol; rows[rows.Count - 1] = lr; }
                 }
                 if (shown == 0) { Text(e.FromStock ? T("  brak rudy w bazie", "  no ore in base") : T("  brak wybranych rud", "  no ores selected"), warn); continue; }
                 if (e.FromStock)
                 {
                     // suma czasu wszystkich rud z bazy
-                    if (many) ColsW(firstW, title, title, T("Razem", "Total"), "", CalcTime(sumOne), "", CalcTime(sumAll));
-                    else ColsW(firstW, title, title, T("Razem", "Total"), "", CalcTime(sumOne));
+                    var tc = new List<string> { T("Razem", "Total") };
+                    if (showOne) { tc.Add(""); tc.Add(CalcTime(sumOne)); }
+                    if (showAll) { tc.Add(""); tc.Add(CalcTime(sumAll)); }
+                    if (showHour) tc.Add("");
+                    ColsW(firstW, title, title, tc.ToArray());
                 }
             }
         }
@@ -569,7 +642,7 @@ namespace DaneHud
                 if (e.Each && (e.MaxLines <= 0 || lines < e.MaxLines))
                 {
                     lines++;
-                    Pair(w.Name + ":", Fmt.Amount(w.Current) + " / " + Fmt.Amount(w.Wanted) + "   -" + Fmt.Amount(missing), value);
+                    ColsW(0.5f, text, value, w.Name, Fmt.Amount(w.Current) + " /", Fmt.Amount(w.Wanted), "-" + Fmt.Amount(missing));   // v33: równe kolumny stan / limit / brak
                 }
             }
             if (e.Each && e.MaxLines > 0 && todo.Count > e.MaxLines)
@@ -596,7 +669,7 @@ namespace DaneHud
                         total += t;
                         items.TryGetValue("MyObjectBuilder_Ore/" + o.Ore, out var oreIa);
                         double oreHave = oreIa?.Amount ?? 0;
-                        oreTxt = (o.Ore != kv.Key ? Fmt.Symbol(o.Ore) + " " : "") + Fmt.Amount(ore);
+                        oreTxt = Fmt.Amount(ore);   // v81: bez nazwy rudy — jest już w kolumnie Sztabka
                         timeTxt = CalcTime(t);
                         if (oreHave < ore) color = warn;            // za mało rudy w bazie
                     }
@@ -615,6 +688,47 @@ namespace DaneHud
 
         class ProdWant { public VRage.Game.MyDefinitionId Id; public string Name; public double Current, Wanted; }
 
+        /// <summary>v66: ile kg sztabek z 1 kg tej rudy w rafineriach grida; 0 = nie wiadomo.</summary>
+        internal static double IngotPerOre(string ore, Ctx c)
+        {
+            if (c == null) return 0;
+            try
+            {
+                var groups = c.RefineryCalc("*", new List<string>());
+                if (OreFor(Magazyn.IngotOf(ore), groups, out var o, out double res, out double ss, out double y) && o.Ore == ore && o.OrePerRun > 0)
+                    return res * y / o.OrePerRun;
+            }
+            catch { }
+            return 0;
+        }
+
+        internal class CalcNeed { public string Ingot, Ore; public double Needed, Missing, OreKg; }
+
+        /// <summary>v62: to samo co kalkulator produkcji (wiersze z brakiem, w tej samej kolejności) — do zleceń rafinerii.</summary>
+        internal static List<CalcNeed> ProductionNeeds(ElementCfg e, Ctx c, Ctx refineries, List<string> unknown)
+        {
+            var items = c.Items(false);
+            var wants = ProductionWants(e, c, items);
+            if (wants == null) return null;
+            float asmEff = 1f;
+            try { asmEff = Math.Max(1f, Sandbox.Game.World.MySession.Static.AssemblerEfficiencyMultiplier); } catch { }
+            var ingots = new Dictionary<string, double>();
+            var rawOre = new Dictionary<string, double>();
+            var noRecipe = new HashSet<string>();
+            foreach (var w in wants.Where(w => w.Wanted > w.Current)) Expand(w.Id, w.Wanted - w.Current, asmEff, ingots, rawOre, noRecipe, 0);
+            var groups = refineries.RefineryCalc("*", new List<string>());
+            var res = new List<CalcNeed>();
+            foreach (var kv in ingots.OrderByDescending(x => x.Value))
+            {
+                items.TryGetValue("MyObjectBuilder_Ingot/" + kv.Key, out var hi);
+                double sh = Math.Max(0, kv.Value - (hi?.Amount ?? 0));
+                if (sh <= 0) continue;
+                if (!OreFor(kv.Key, groups, out var o, out double r, out double ss, out double y) || r * y <= 0) { unknown.Add(kv.Key); continue; }
+                res.Add(new CalcNeed { Ingot = kv.Key, Ore = o.Ore, Needed = kv.Value, Missing = sh, OreKg = sh / (r * y) * o.OrePerRun });
+            }
+            return res;
+        }
+
         /// <summary>Lista autocraftingu: limity z Logistyki pluginu albo LCD Isy; filtr = fragmenty nazw po przecinku.</summary>
         static List<ProdWant> ProductionWants(ElementCfg e, Ctx c, Dictionary<string, ItemAmount> items)
         {
@@ -622,12 +736,13 @@ namespace DaneHud
             var parts = (e.Filter ?? "").Split(',').Select(p => p.Trim()).Where(p => p.Length > 0 && p != "*").ToList();
             Func<string, VRage.Game.MyDefinitionId, bool> pass = (name, id) => parts.Count == 0 ||
                 parts.Any(p => (name ?? "").IndexOf(p, StringComparison.OrdinalIgnoreCase) >= 0 || id.SubtypeName.IndexOf(p, StringComparison.OrdinalIgnoreCase) >= 0);
-            var m = Plugin.ActiveProfile?.Magazyn;
+            var m = c.Profile?.Magazyn;
             if (e.FromPlugin && m?.Quotas != null && m.Quotas.Any(q => q.Amount > 0))
             {
                 foreach (var q in m.Quotas)
                 {
                     if (q.Amount <= 0 || !VRage.Game.MyDefinitionId.TryParse(q.Id, out var id)) continue;
+                    if (!Ctx.ItemExists(id)) continue;   // v80: usunięty mod
                     string name = Ctx.ItemName(id);
                     if (!pass(name, id)) continue;
                     items.TryGetValue(q.Id, out var have);
@@ -724,6 +839,12 @@ namespace DaneHud
             return yield > 0;
         }
 
+        static string BonusPct(double f)
+        {
+            double p = Math.Round((f - 1) * 100);
+            return (p >= 0 ? "+" : "") + p.ToString("0", CultureInfo.InvariantCulture) + "%";
+        }
+
         static string Ingots(Ctx.RefineryCalcOre o, double runs, double yield)
         {
             if (o.Results.Count == 1) return Fmt.Amount(runs * o.Results[0].Value * yield);
@@ -741,7 +862,7 @@ namespace DaneHud
         /// <summary>Wpisy autocraftingu z limitów Magazynu (pluginu) — format jak u Isy.</summary>
         static List<AutoEntry> PluginAuto(Ctx c)
         {
-            var m = Plugin.ActiveProfile?.Magazyn;
+            var m = c.Profile?.Magazyn;
             if (m == null || m.Quotas == null) return null;
             var items = c.Items(false);
             // jak u Isy: wszystko, co da się zrobić w montażowni i jest w gridzie, + wszystko z limitem; bez limitu = 0
@@ -760,6 +881,7 @@ namespace DaneHud
             foreach (var key in keys)
             {
                 if (hidden.Contains(key) || !VRage.Game.MyDefinitionId.TryParse(key, out var id)) continue;
+                if (!Ctx.ItemExists(id)) continue;   // v80: limit przedmiotu z usuniętego modu — nie na HUD (usuwanie w oknie limitów)
                 var q = m.Quotas.FirstOrDefault(x => x.Id == key);
                 double wanted = q?.Amount ?? 0;
                 items.TryGetValue(key, out var have);
@@ -776,17 +898,27 @@ namespace DaneHud
             return res.OrderBy(x => x.rank).ThenBy(x => x.e.Name, StringComparer.CurrentCultureIgnoreCase).Select(x => x.e).ToList();
         }
 
+        void LogisticsLight()
+        {
+            string g = Plugin.LogisticsGridName;
+            if (string.IsNullOrEmpty(g)) { Pair(T("Logistyka:", "Logistics:"), T("nie działa", "off"), warn); return; }
+            string where = string.IsNullOrEmpty(Plugin.LogisticsNearGrid) ? "" : "  (" + g + ")";
+            if (!string.IsNullOrEmpty(Magazyn.I.Warning)) Pair(T("Logistyka:", "Logistics:"), T("czeka", "waiting") + where, warn);
+            else Pair(T("Logistyka:", "Logistics:"), T("działa", "on") + where, value);
+        }
+
         void MagazynState(ElementCfg e)
         {
             var m = Plugin.ActiveProfile?.Magazyn;
             var g = Magazyn.I;
-            if (m == null || !m.Enabled) { Pair(T("Logistyka:", "Logistics:"), T("wyłączony", "off")); return; }
+            if ((m == null || !m.Enabled) && string.IsNullOrEmpty(Plugin.LogisticsNearGrid)) { Pair(T("Logistyka:", "Logistics:"), T("wyłączony", "off")); return; }
             Pair(T("Logistyka:", "Logistics:"), g.State, string.IsNullOrEmpty(g.Warning) ? value : warn);
             if (!string.IsNullOrEmpty(g.Warning)) Text(g.Warning, warn);
             Pair(T("Przeniesienia / kolejka:", "Moves / queued:"), g.Moved + " / " + g.Queued);
+            if (!string.IsNullOrEmpty(Plugin.LogisticsNearGrid)) Pair(T("W pobliżu:", "Nearby:"), Plugin.LogisticsNearGrid);   // v35
             if (!string.IsNullOrEmpty(g.ScriptName)) Pair(T("Rafinerie:", "Refineries:"), T("skrypt PB ", "PB script ") + g.ScriptName);
             else if (!string.IsNullOrEmpty(g.PrimaryOre)) Pair(T("Rafinerie najpierw:", "Refining first:"), g.PrimaryOre);
-            if (m.Autocraft && !string.IsNullOrEmpty(g.AsmWarning)) Text(g.AsmWarning, warn);
+            if ((m?.Autocraft ?? true) && !string.IsNullOrEmpty(g.AsmWarning)) Text(g.AsmWarning, warn);
             if (g.Unreachable.Count > 0)
                 Text(T("Bez konwejera: ", "No conveyor: ") + string.Join(", ", g.Unreachable.Take(2)) + (g.Unreachable.Count > 2 ? " ..." : ""), warn);
             for (int i = 0; i < Limit(e, g.Recent.Count); i++) Text("  " + g.Recent[i], text);
@@ -798,7 +930,7 @@ namespace DaneHud
             {
                 var own = PluginAuto(c);
                 if (own == null) { Text(T("Brak przedmiotów do pokazania (/data » Logistyka)", "Nothing to show (/data » Logistics)"), warn); return; }
-                if (Plugin.ActiveProfile?.Magazyn?.Autocraft != true) Text(T("Autocrafting w Logistyce wyłączony", "Autocrafting in Logistics is off"), warn);
+                if (c.Profile?.Magazyn?.Autocraft != true) Text(T("Autocrafting w Logistyce wyłączony", "Autocrafting in Logistics is off"), warn);
                 AutoRows(e, own);
                 return;
             }
@@ -881,6 +1013,16 @@ namespace DaneHud
             }
         }
 
+        /// <summary>v87: filtr bloków jako czytelna nazwa: „G:refi” -> „refi”, „Type:Refinery” -> „Refinery”, „*” -> „Bloki”.</summary>
+        static string FilterName(string f)
+        {
+            f = (f ?? "").Trim();
+            if (f.Length == 0 || f == "*") return T("Bloki", "Blocks");
+            if (f.StartsWith("G:", StringComparison.OrdinalIgnoreCase)) return f.Substring(2).Trim();
+            if (f.StartsWith("Type:", StringComparison.OrdinalIgnoreCase)) return f.Substring(5).Trim();
+            return f;
+        }
+
         void Working(ElementCfg e, Ctx c)
         {
             var blocks = c.Match(e.Filter);
@@ -896,7 +1038,8 @@ namespace DaneHud
                 shown++;
             }
             if (e.OnlyProblems && problems == 0)
-                Pair(string.IsNullOrEmpty(e.Label) ? "{" + e.Filter + "}:" : e.Label, T($"wszystkie działają ({blocks.Count})", $"all working ({blocks.Count})"));
+                Pair(string.IsNullOrEmpty(e.Label) ? FilterName(e.Filter) + ":" : e.Label,   // v87: nazwa grupy zamiast „{G:...}”
+                     T($"wszystkie działają ({blocks.Count})", $"all working ({blocks.Count})"));
         }
 
         void Count(ElementCfg e, Ctx c)
@@ -989,9 +1132,10 @@ namespace DaneHud
                     case ElementKind.PowerSummary: b.Pair(T("Moc:", "Power:"), "134.3 MW / 2.7 GW"); break;
                     case ElementKind.PowerTime: b.Pair(T("Czas baterii:", "Battery time:"), "1h 54m 47s"); break;
                     case ElementKind.PowerDetails: b.Pair(T("Reaktory (4):", "Reactors (4):"), "66.5 MW / 2.5 GW"); b.Pair(T("Razem:", "Total:"), "115.7 MW / 2.7 GW"); break;
-                    case ElementKind.PowerBalance: b.Pair(T("Produkcja prądu:", "Power output:"), "66.5 MW / 2.5 GW"); b.Pair(T("Silniki jonowe (24):", "Ion thrusters (24):"), "12 MW / 80 MW"); break;
+                    case ElementKind.PowerBalance: b.Pair(T("Produkcja prądu:", "Power output:"), "66.5 MW / 2.5 GW"); b.Pair(T("Silniki jonowe (24):", "Ion thrusters (24):"), "12 MW / 80 MW"); b.Pair(T("Działa (11):", "Weapons (11):"), "2 MW / 450 MW"); break;
                     case ElementKind.HydrogenBalance: b.Pair(T("Bilans wodoru:", "H2 balance:"), "-1.2 kL/s", b.warn); break;
                     case ElementKind.Thrust: b.Pair(T("Masa statku:", "Ship mass:"), "1.2 kt"); b.Pair(Ctx.DirNames[2] + ":", "24 MN  20 m/s²  2.04x"); break;
+                case ElementKind.LogisticsLight: b.Pair(T("Logistyka:", "Logistics:"), T("działa", "on"), b.value); break;
                     case ElementKind.ProductionCalc:
                     b.Pair("Steel Plate:", "1000 / 100000", b.value);
                     b.Cols(b.text, b.title, T("Sztabka", "Ingot"), T("Brak", "Missing"), T("Ruda", "Ore"), T("Czas", "Time"));
