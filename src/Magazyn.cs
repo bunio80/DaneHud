@@ -1551,10 +1551,10 @@ namespace DaneHud
 
         /// <summary>
         /// Autocrafting według tych samych zasad co Isy's Inventory Manager (wzorowane na jego skrypcie, napisane od nowa):
-        ///  brak = chciane − jest; kolejkuje tylko, gdy przedmiotu nie ma w żadnej kolejce,
+        ///  brak = chciane − jest − w kolejkach; dokłada także wtedy, gdy przedmiot już jest w kolejce, ale za mało,
         ///     gdy jest już dość — zdejmuje go z kolejek
         ///  brakującą ilość dzieli po równo na wszystkie montażownie, które umieją ją zrobić (na początek kolejki)
-        ///  z najbardziej zajętej montażowni część zadań przechodzi do pustych
+        ///  część każdego zadania przechodzi do pustych montażowni, które umieją je zrobić (osobno dla każdego przedmiotu)
         ///  przedmioty z priorytetem (P) na początek kolejki, inaczej najpierw ten, którego jest najmniej
         /// </summary>
         void Autocraft(Ctx c, World w, MagazynCfg m)
@@ -1570,6 +1570,7 @@ namespace DaneHud
 
             // co jest w kolejkach (w przebiegach) + montażownie z kolejką, które stoją
             var inQueue = new Dictionary<MyDefinitionId, double>();
+            var perAsm = new Dictionary<long, Dictionary<MyDefinitionId, double>>();   // v33.1: ile czego ma każda montażownia
             var q = new List<Ing.MyProductionItem>();
             var idle = new List<string>();
             var missing = new HashSet<string>();
@@ -1578,10 +1579,13 @@ namespace DaneHud
                 q.Clear();
                 try { asm.GetQueue(q); } catch { continue; }
                 double qsum = 0;
+                var mine = perAsm[asm.EntityId] = new Dictionary<MyDefinitionId, double>();
                 foreach (var it in q)
                 {
                     inQueue.TryGetValue(it.BlueprintId, out var v);
                     inQueue[it.BlueprintId] = v + (double)it.Amount;
+                    mine.TryGetValue(it.BlueprintId, out var mv);
+                    mine[it.BlueprintId] = mv + (double)it.Amount;
                     qsum += (double)it.Amount;
                 }
                 long aid = ((MyCubeBlock)asm).EntityId;
@@ -1636,13 +1640,21 @@ namespace DaneHud
                 {
                     if (queuedRuns > 0 && crafting.Contains(quota.Id)) { RemoveFromQueues(asms, bp.Id); Note(T("z kolejki: ", "unqueued: ") + Ctx.ItemName(id)); }
                     crafting.Remove(quota.Id);
+                    shortSince.Remove(quota.Id);
                     continue;
                 }
                 crafting.Add(quota.Id);
-                if (queuedRuns > 0) continue;                       // [A:n] — czeka, aż się zrobi
+                double runs = Math.Ceiling((wanted - have) / perRun) - queuedRuns;   // v33.1: tylko to, czego nie ma jeszcze w kolejkach
+                if (!TopUpNeeded(runs, queuedRuns)) { shortSince.Remove(quota.Id); continue; }
                 if (queueCooldown.TryGetValue(quota.Id, out var until) && until > now) continue;   // serwer jeszcze nie odesłał kolejki
-                double runs = Math.Ceiling((wanted - have) / perRun);
-                if (runs < 1) continue;
+                if (queuedRuns > 0)
+                {
+                    // v33.1: dokładanie dopiero, gdy brak trwa 30 s — stan ładowni w MP przychodzi później niż kolejka
+                    if (!shortSince.TryGetValue(quota.Id, out var since)) { shortSince[quota.Id] = now; continue; }
+                    if ((now - since).TotalSeconds < 30) continue;
+                }
+                shortSince.Remove(quota.Id);
+                runs = Math.Ceiling(runs);
 
                 // po równo na wszystkie montażownie, które umieją to zrobić
                 var able = asms.Where(a =>
@@ -1650,23 +1662,24 @@ namespace DaneHud
                     try { return a.Mode == Ing.MyAssemblerMode.Assembly && a.CanUseBlueprint(bp.Id); } catch { return false; }
                 }).ToList();
                 if (able.Count == 0) continue;
-                double each = Math.Ceiling(runs / able.Count);
+                // v33.1: więcej dostają te, które mają tego przedmiotu mniej (przy pustych kolejkach = po równo)
+                var share = Spread(able.Select(a => perAsm.TryGetValue(a.EntityId, out var pa) && pa.TryGetValue(bp.Id, out var cur) ? cur : 0).ToArray(), runs);
                 double left = runs;
                 int used = 0;
-                foreach (var a in able)
+                for (int k = 0; k < able.Count; k++)
                 {
-                    if (left <= 0) break;
-                    double n = Math.Min(each, left);
-                    try { a.InsertQueueItem(0, bp.Id, (MyFixedPoint)n); left -= n; used++; }
+                    if (share[k] < 1) continue;
+                    try { able[k].InsertQueueItem(QueueIndex(able[k], bp.Id), bp.Id, (MyFixedPoint)share[k]); left -= share[k]; used++; }
                     catch (Exception e) { Plugin.LogOnce("queue", e); }
                 }
                 if (used == 0) continue;
                 queueCooldown[quota.Id] = now.AddSeconds(20);
+                queueCooldown["bp:" + bp.Id] = now.AddSeconds(10);   // v33.1: podział poczeka, aż serwer odeśle nową kolejkę
                 Queued++;
                 Note($"{T("kolejka", "queue")}: {Fmt.Amount((runs - left) * perRun)} {Ctx.ItemName(id)} » {used} {T("montażownie", "assemblers")}");
             }
 
-            SplitTasks(asms, now);
+            SplitTasks(asms, prio, now);
             SortQueues(asms, prio, stock, now);
         }
 
@@ -1684,52 +1697,98 @@ namespace DaneHud
             }
         }
 
-        /// <summary>zadania z najbardziej zajętej montażowni dzielone z pustymi.</summary>
-        void SplitTasks(List<Ing.IMyAssembler> asms, DateTime now)
+        /// <summary>v33.1: od kiedy w kolejkach jest za mało sztuk (Id przedmiotu » czas).</summary>
+        readonly Dictionary<string, DateTime> shortSince = new Dictionary<string, DateTime>();
+
+        /// <summary>v33.1: pusta kolejka — od razu; niepusta — gdy brakuje w niej co najmniej 1 przebiegu i 10% potrzebnej ilości.</summary>
+        internal static bool TopUpNeeded(double missing, double queued) =>
+            missing >= 1 && (queued <= 0 || missing >= 0.1 * (missing + queued));
+
+        /// <summary>v33.1: dzieli „add” całych przebiegów tak, żeby kolejki wyszły możliwie równe (najpierw najkrótsze).</summary>
+        internal static double[] Spread(double[] cur, double add)
+        {
+            var res = new double[cur.Length];
+            if (cur.Length == 0 || add < 1) return res;
+            var order = Enumerable.Range(0, cur.Length).OrderBy(i => cur[i]).ToArray();
+            // poziom, do którego wyrównać n najkrótszych kolejek
+            double sum = 0, level = 0;
+            for (int n = 1; n <= order.Length; n++)
+            {
+                sum += cur[order[n - 1]];
+                level = (sum + add) / n;
+                if (n == order.Length || level <= cur[order[n]]) break;
+            }
+            double left = Math.Floor(add);
+            foreach (int i in order)
+            {
+                double n = Math.Min(left, Math.Ceiling(Math.Max(0, level - cur[i]) - 1e-9));
+                res[i] = n; left -= n;
+                if (left <= 0) break;
+            }
+            return res;
+        }
+
+        /// <summary>v33.1: pozycja tego przedmiotu w kolejce (gra dolicza sztuki do istniejącego wpisu), a gdy go nie ma — początek.</summary>
+        static int QueueIndex(Ing.IMyAssembler a, MyDefinitionId bp)
+        {
+            var q = new List<Ing.MyProductionItem>();
+            try { a.GetQueue(q); } catch { return 0; }
+            return Math.Max(0, q.FindIndex(x => x.BlueprintId == bp));
+        }
+
+        /// <summary>
+        /// v33.1: podział osobno dla każdego przedmiotu — puste montażownie, które umieją go zrobić, biorą część od tej,
+        /// która ma go najwięcej (od 2 sztuk). Wcześniej dzielona była tylko jedna, najbardziej zajęta montażownia:
+        /// gdy jej zadań puste nie umiały zrobić, nic się nie działo.
+        /// </summary>
+        void SplitTasks(List<Ing.IMyAssembler> asms, List<MyDefinitionId> prio, DateTime now)
         {
             if (queueCooldown.TryGetValue("split", out var until) && until > now) return;
             var empty = asms.Where(a => a.IsQueueEmpty && a.Mode == Ing.MyAssemblerMode.Assembly).ToList();
             if (empty.Count == 0) return;
-            Ing.IMyAssembler busiest = null;
-            double most = 0;
+
+            // największe zadanie każdego przedmiotu
+            var donors = new Dictionary<MyDefinitionId, (Ing.IMyAssembler asm, int index, double amount)>();
             var q = new List<Ing.MyProductionItem>();
             foreach (var a in asms)
             {
                 if (a.IsQueueEmpty || a.Mode != Ing.MyAssemblerMode.Assembly) continue;
                 q.Clear();
                 try { a.GetQueue(q); } catch { continue; }
-                double sum = q.Sum(x => (double)x.Amount);
-                if (sum > most) { most = sum; busiest = a; }
-            }
-            if (busiest == null) return;
-            q.Clear();
-            busiest.GetQueue(q);
-            bool moved = false;
-            for (int i = q.Count - 1; i >= 0; i--)          // od końca, żeby indeksy się nie przesuwały
-            {
-                double amount = (double)q[i].Amount;
-                if (amount < 10) continue;
-                double part = Math.Max(1, Math.Floor(amount / (empty.Count + 1)));
-                foreach (var a in empty)
+                for (int i = 0; i < q.Count; i++)
                 {
-                    bool can;
-                    try { can = a.CanUseBlueprint(q[i].BlueprintId); } catch { can = false; }
-                    if (!can) continue;
-                    try
-                    {
-                        a.AddQueueItem(q[i].BlueprintId, (MyFixedPoint)part);
-                        busiest.RemoveQueueItem(i, (MyFixedPoint)part);
-                        amount -= part; moved = true;
-                    }
-                    catch (Exception e) { Plugin.LogOnce("split", e); break; }
-                    if (amount <= 1) break;
+                    double amount = (double)q[i].Amount;
+                    if (amount < 2) continue;
+                    if (queueCooldown.TryGetValue("bp:" + q[i].BlueprintId, out var fresh) && fresh > now) continue;
+                    if (!donors.TryGetValue(q[i].BlueprintId, out var d) || amount > d.amount) donors[q[i].BlueprintId] = (a, i, amount);
                 }
             }
-            if (moved)
+
+            bool moved = false;
+            var touched = new HashSet<long>();   // z jednej montażowni jedno zadanie na raz — po zdjęciu wpisu numery by się przesunęły
+            foreach (var kv in donors.OrderByDescending(d => prio.Contains(d.Key)).ThenByDescending(d => d.Value.amount))
             {
-                queueCooldown["split"] = now.AddSeconds(15);
-                Note(T("podział kolejki: ", "queue split: ") + busiest.CustomName + " » " + empty.Count);
+                if (empty.Count == 0) break;
+                var from = kv.Value.asm;
+                if (touched.Contains(from.EntityId)) continue;
+                var able = empty.Where(a => { try { return a.CanUseBlueprint(kv.Key); } catch { return false; } }).ToList();
+                if (able.Count == 0) continue;
+                double part = Math.Max(1, Math.Floor(kv.Value.amount / (able.Count + 1)));
+                double given = 0;
+                int used = 0;
+                foreach (var a in able)
+                {
+                    if (kv.Value.amount - given - part < 1) break;   // dawca zostaje z co najmniej 1 sztuką
+                    try { a.AddQueueItem(kv.Key, (MyFixedPoint)part); given += part; used++; empty.Remove(a); }
+                    catch (Exception e) { Plugin.LogOnce("split", e); break; }
+                }
+                if (used == 0) continue;
+                try { from.RemoveQueueItem(kv.Value.index, (MyFixedPoint)given); } catch (Exception e) { Plugin.LogOnce("split", e); }
+                touched.Add(from.EntityId);
+                moved = true;
+                Note(T("podział kolejki: ", "queue split: ") + from.CustomName + " » " + used);
             }
+            if (moved) queueCooldown["split"] = now.AddSeconds(15);
         }
 
         /// <summary>priorytet na początek, inaczej przedmiot, którego jest najmniej (poniżej 100), albo największe zadanie.</summary>

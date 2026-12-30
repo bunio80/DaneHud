@@ -124,8 +124,9 @@ If you set a range, it also runs while you are near the grid (off by default).
 - **Several bases:** mark a base as secondary to a main one. While a connector joins them, only the main base's
   Logistics runs, so the two don't pull items back and forth.
 - **Autocrafting** by limits:
-  - The missing amount is split evenly across all assemblers.
-  - Queues are rebalanced, and priority items are always built first.
+  - The missing amount is split evenly across the assemblers that can build the item.
+  - If a queue holds less than you need, for example after you raise a limit, the rest is added to it.
+  - Empty assemblers take over part of a longer queue, and priority items are always built first.
   - It can learn new items: put `!learn` in an assembler's name.
   - Any item can be hidden from the HUD while its limit still works.
 - **Refineries and reactors 24/7 (optional):** one click installs a programmable block script (about 35,000 characters).
@@ -282,8 +283,9 @@ Po ustawieniu zasięgu działa też, gdy jesteś w pobliżu grida (domyślnie wy
 - **Kilka baz:** bazę możesz oznaczyć jako poboczną wobec głównej. Gdy łączy je konektor, działa tylko Logistyka
   głównej, więc bazy nie przerzucają przedmiotów tam i z powrotem.
 - **Autocrafting** według limitów:
-  - brakująca ilość jest dzielona po równo na wszystkie montażownie;
-  - kolejki są wyrównywane, a przedmioty z priorytetem zawsze idą pierwsze;
+  - brakująca ilość jest dzielona po równo na montażownie, które umieją zrobić dany przedmiot;
+  - gdy w kolejce jest za mało, np. po podniesieniu limitu, plugin dokłada resztę;
+  - puste montażownie przejmują część dłuższej kolejki, a przedmioty z priorytetem zawsze idą pierwsze;
   - nauka nowych przedmiotów: wpisz `!learn` w nazwie montażowni;
   - każdy przedmiot można ukryć na HUD, a jego limit działa dalej.
 - **Rafinerie i reaktory 24/7 (opcjonalnie):** jednym kliknięciem wgrywasz skrypt do bloku programowalnego
