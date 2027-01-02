@@ -89,6 +89,7 @@ namespace DaneHud
 
         /// <summary>
         /// v35: najbliższy grid z włączoną Logistyką w zasięgu (metry) od gracza — gdy nie siedzisz w gridzie.
+        /// v33.2: tylko gridy, z którymi masz połączenie (antena albo stoisz obok) — inaczej serwer odrzuca każde przeniesienie.
         /// Profil po Id grida; gdy grida o tym Id nie ma (np. wklejony na nowo), co 10 s szuka po nazwie w zasięgu.
         /// </summary>
         public static Ctx CollectNear(double meters, Config cfg, out GridProfile profile)
@@ -115,12 +116,12 @@ namespace DaneHud
                         var sphere = new BoundingSphereD(pos, meters);
                         near = MyAPIGateway.Entities.GetEntitiesInSphere(ref sphere);
                     }
-                    g = near.OfType<IMyCubeGrid>().FirstOrDefault(x => string.Equals(x.CustomName, p.GridName, StringComparison.Ordinal));
+                    g = near.OfType<IMyCubeGrid>().FirstOrDefault(x => string.Equals(x.CustomName, p.GridName, StringComparison.Ordinal) && CanUse(x));
                     if (g != null) nameHits[p.GridId] = g.EntityId;
                 }
                 if (g == null || g.Closed) continue;
                 double dist = g.WorldAABB.Distance(pos);
-                if (dist <= bestD) { bestD = dist; best = g; profile = p; }
+                if (dist <= bestD && CanUse(g)) { bestD = dist; best = g; profile = p; }
             }
             if (rescan) nameScan = DateTime.UtcNow;
             return best == null ? null : ForGrid(best, null);
@@ -134,6 +135,7 @@ namespace DaneHud
         /// <summary>
         /// v38: grid wskazany w oknie (Id, a gdy go nie ma — po nazwie co 10 s wśród gridów znanych grze).
         /// Tylko bloki, do których masz dostęp (jak w terminalu): własne, frakcji albo udostępnione wszystkim.
+        /// v33.2: null także wtedy, gdy nie masz połączenia z gridem (patrz CanUse).
         /// </summary>
         public static Ctx ForRemote(long id, string name, Config cfg)
         {
@@ -146,28 +148,17 @@ namespace DaneHud
                 var all = new HashSet<VRage.ModAPI.IMyEntity>();
                 MyAPIGateway.Entities.GetEntities(all, x => x is IMyCubeGrid cg && string.Equals(cg.CustomName, name, StringComparison.Ordinal));
                 var me = MyAPIGateway.Session?.Player?.GetPosition() ?? Vector3D.Zero;
-                g = all.OfType<IMyCubeGrid>().OrderBy(x => x.WorldAABB.Distance(me)).FirstOrDefault();
+                g = all.OfType<IMyCubeGrid>().OrderBy(x => x.WorldAABB.Distance(me)).FirstOrDefault(CanUse);
                 if (g != null) remoteHits[id] = g.EntityId;
             }
-            if (g == null || g.Closed) return null;
+            if (g == null || g.Closed || !CanUse(g)) return null;
             var c = ForGrid(g, null);
-            long who = MyAPIGateway.Session?.Player?.IdentityId ?? 0;
-            if (who != 0)
-            {
-                c.Blocks.RemoveAll(b => b is Sandbox.ModAPI.IMyTerminalBlock tb && !SafeAccess(tb, who));
-                c.BlockIds.Clear();
-                foreach (var b in c.Blocks) c.BlockIds.Add(b.EntityId);
-            }
+            c.KeepAccessible();
             c.Remote = true;
             // kontroler grida (kokpit / zdalne sterowanie) do elementow „statek” i „ciag”; glowny kokpit pierwszy
             c.Controller = c.Blocks.OfType<Ing.IMyShipController>().OrderByDescending(x => x.IsMainCockpit).FirstOrDefault(x => ((MyCubeBlock)x).IsFunctional);
             c.Profile = cfg?.FindProfile(g.EntityId, g.CustomName ?? "");
             return c;
-        }
-
-        static bool SafeAccess(Sandbox.ModAPI.IMyTerminalBlock tb, long who)
-        {
-            try { return tb.HasPlayerAccess(who); } catch { return true; }
         }
 
         internal sealed class GridEntry
@@ -180,7 +171,7 @@ namespace DaneHud
         }
 
         /// <summary>
-        /// v38: gridy znane grze (w zasięgu synchronizacji serwera), z co najmniej jednym blokiem, do którego masz dostęp.
+        /// v38: gridy, z którymi masz połączenie (v33.2: jak w terminalu — antena albo stoisz obok) i choć jednym Twoim blokiem.
         /// Z każdej grupy mechanicznej (rotory, tłoki) tylko największy grid. Od najbliższego.
         /// </summary>
         public static List<GridEntry> FindGrids(double meters)
@@ -189,7 +180,6 @@ namespace DaneHud
             var me = MyAPIGateway.Session?.Player;
             if (me == null) return res;
             var pos = me.GetPosition();
-            long who = me.IdentityId;
             var all = new HashSet<VRage.ModAPI.IMyEntity>();
             MyAPIGateway.Entities.GetEntities(all, x => x is IMyCubeGrid);
             var seen = new HashSet<long>();
@@ -202,10 +192,7 @@ namespace DaneHud
                 seen.Add(g.EntityId);
                 double d = g.WorldAABB.Distance(pos);
                 if (meters > 0 && d > meters) continue;
-                int access = 0;
-                foreach (var b in ((MyCubeGrid)g).GetFatBlocks())
-                    if (b is Sandbox.ModAPI.IMyTerminalBlock tb && SafeAccess(tb, who)) { access++; if (access > 0) break; }
-                if (access == 0) continue;
+                if (!CanUse(g)) continue;
                 res.Add(new GridEntry { Id = g.EntityId, Name = g.CustomName ?? "?", Dist = d, Blocks = ((MyCubeGrid)g).BlocksCount, Static = g.IsStatic });
             }
             return res.OrderBy(x => x.Dist).ToList();
@@ -215,8 +202,9 @@ namespace DaneHud
         public long TerminalEntityId()
         {
             if (Controller != null) return ((MyCubeBlock)Controller).EntityId;
-            var cargo = Blocks.FirstOrDefault(b => b is Ing.IMyCargoContainer && b.IsFunctional)
-                     ?? Blocks.FirstOrDefault(b => b is Sandbox.ModAPI.IMyTerminalBlock && b.IsFunctional);
+            long who = MyAPIGateway.Session?.Player?.IdentityId ?? 0;
+            var cargo = Blocks.FirstOrDefault(b => b is Ing.IMyCargoContainer && b.IsFunctional && OwnBlock(b, who))
+                     ?? Blocks.FirstOrDefault(b => b.IsFunctional && OwnBlock(b, who));
             return cargo?.EntityId ?? 0;
         }
 

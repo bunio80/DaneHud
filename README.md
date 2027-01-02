@@ -30,8 +30,10 @@ This part replaces Automatic LCDs 2 + HudLcd.
   other windows stay visible.
 - **Windows grow downward:** the top edge stays where you put it, so a window that gets longer or shorter never moves your layout.
 - **Per-grid profiles.** Your base, your miner and your ship each get their own windows. The right set appears
-  when you sit down. You can also edit the settings of another grid in range.
-- **Data from another grid:** a window can show a different grid in range, for example a second base.
+  when you sit down. You can also edit the settings of another grid you have a link to.
+- **Data from another grid:** a window can show a different grid, for example a second base. As in the terminal, you need an
+  antenna link to that grid or must stand next to it (about 15 m), and it must have a block that is yours or shared with you.
+  Without that, the window shows "no antenna link".
 - **Named templates** of window sets, which you can load into any grid.
 - **Keyboard shortcuts** for showing or hiding the windows and for opening the menu.
 - Polish and English.
@@ -106,12 +108,14 @@ All amounts use the same units as the item lists (`13.3 k`, `1.2 M`).
 ### 2. Logistics
 
 This part takes over the work of a typical inventory script. It runs inside the plugin while you sit in the grid.
-If you set a range, it also runs while you are near the grid (off by default).
+If you set a range, it also runs while you are near the grid (off by default). Farther than about 15 m from it you also need
+an antenna link, because without one the server rejects every transfer.
 - **Sorting** into containers named `Ores`, `Ingots`, `Components`, `Tools`, `Ammo`, `Bottles` or `Food`.
   `Food` takes meals, ingredients, seeds, medkits and powerkits. Ingredients inside a food processor stay there.
   It also empties assembler outputs, cockpits, connectors and idle assemblers.
 - **Fill level** in the names of sorted and special containers, for example `Ores (73.4%)`.
-- **Special containers:** `Special` in the name of any block with an inventory, also on docked ships.
+- **Special containers:** `Special` in the name of any block with an inventory, also on docked ships
+  and bases that the two docking options include.
   Custom Data always holds the full item list (mods too), where you type the wanted amounts.
 - **Refineries:** your ore order comes first, picked from a list of every ore in the game, mods included.
   Ore is split by refinery speed, so they finish together. A full refinery makes room for the ore that matters.
@@ -121,6 +125,8 @@ If you set a range, it also runs while you are near the grid (off by default).
 - **Ammo** goes into turrets and guns (WeaponCore blocks too), up to the fill level you set.
 - **Docked ships** are unloaded into the base containers, and their reactors, generators and weapons
   are refuelled and rearmed. Put `[No Sorting]` or `[No IIM]` in a connector's or grid's name to skip a ship.
+  The option "also as storage" (off by default) makes docked grids part of the base: their containers with a keyword
+  such as `Ores` take items once the base's own containers are full, and their assemblers get autocrafting jobs.
 - **Several bases:** mark a base as secondary to a main one. While a connector joins them, only the main base's
   Logistics runs, so the two don't pull items back and forth.
 - **Autocrafting** by limits:
@@ -167,7 +173,7 @@ and `/data pl` and `/data en` switch the language.
 
 ### How it works
 
-- Logistics runs **while you sit in the grid**, or within the range you set. It moves items the way a player does in the terminal. The server
+- Logistics runs **while you sit in the grid**, or near it, within the range you set and with an antenna link. It moves items the way a player does in the terminal. The server
   still checks ownership and conveyor connections, and blocks without a conveyor link are listed on the HUD.
 - If another inventory script (PB) is running on the grid, Logistics waits and shows a warning, so the two don't fight.
 - Without the PB script, Logistics never turns off a block's conveyor setting: refineries and reactors keep pulling by themselves, also when you leave, crash or lose the connection. Versions up to v32 could leave that setting off. Logistics turns it back on once per session, the next time you sit in that grid.
@@ -183,6 +189,17 @@ and `/data pl` and `/data en` switch the language.
   uranium and autocrafting rules are modelled on that script. We studied how it works and rewrote those parts in C#
   for a plugin, so some of the logic closely follows the original.
   Isy's Inventory Manager is © Isy, all rights reserved.
+
+We asked both authors for permission. Their answers from 29 December 2026:
+
+> **MMaster:** "Hi. No worries. I'm happy you liked the script and that it could be an inspiration for your work. I took a quick
+> look at the code and while some parts are visibly having automatic LCDs code signature you obviously did all of the code yourself
+> and not just copied the script. The "ask for permission" part is mostly there so people don't just publish my script themselves
+> while they changed only few lines in it and claim it is theirs. That's definitely not your case"
+
+> **Isy:** "Hey there.. Seems like a pretty ambitious project, but I'm fine with the credits. One thing, you should be aware of is,
+> that the script is pretty outdated and has some issues, for example the food stuff is ignored... You should add your own touch,
+> to fix my neglect"
 
 Thank you to both authors. Grid HUD & Logistics is a separate project and is not affiliated with either of them.
 
@@ -209,8 +226,10 @@ Ta część zastępuje Automatic LCDs 2 + HudLcd.
 - **Ustawianie okna z podglądem:** gdy przesuwasz albo zmieniasz rozmiar okna, widać grę, jej HUD i pozostałe okna.
 - **Okna rosną w dół:** górna krawędź zostaje tam, gdzie ją ustawisz, więc okno, które się wydłuża albo skraca, nie psuje ułożenia.
 - **Profile gridów.** Baza, koparka i statek mają osobne okna. Właściwy zestaw pojawia się, gdy siadasz.
-  Możesz też zmieniać ustawienia innego grida w zasięgu.
-- **Dane z innego grida:** okno może pokazywać inny grid w zasięgu, np. drugą bazę.
+  Możesz też zmieniać ustawienia innego grida, z którym masz połączenie.
+- **Dane z innego grida:** okno może pokazywać inny grid, np. drugą bazę. Tak jak w terminalu, potrzebujesz połączenia
+  antenowego z tym gridem albo musisz stać przy nim (ok. 15 m), a na gridzie musi być blok Twój albo Ci udostępniony.
+  Bez tego okno pokazuje „brak połączenia antenowego”.
 - **Nazwane szablony** zestawów okien, które wczytasz do dowolnego grida.
 - **Skróty klawiszowe** do chowania i pokazywania okien oraz otwierania menu.
 - Język polski i angielski.
@@ -265,12 +284,14 @@ Wszystkie ilości są w tych samych jednostkach co listy przedmiotów (`13.3 k`,
 ### 2. Logistyka
 
 Ta część przejmuje pracę typowego skryptu magazynowego. Działa w pluginie, gdy siedzisz w gridzie.
-Po ustawieniu zasięgu działa też, gdy jesteś w pobliżu grida (domyślnie wyłączone).
+Po ustawieniu zasięgu działa też, gdy jesteś w pobliżu grida (domyślnie wyłączone). Dalej niż ok. 15 m od niego potrzebne jest
+też połączenie antenowe, bo bez niego serwer odrzuca każde przeniesienie.
 - **Sortowanie** do kontenerów z nazwą `Ores`, `Ingots`, `Components`, `Tools`, `Ammo`, `Bottles` albo `Food`.
   Do `Food` trafiają posiłki, składniki, nasiona, apteczki i powerkity. Składniki w kuchni (Food Processor) zostają na miejscu.
   Opróżnia też wyjścia montażowni, kokpity, konektory i stojące montażownie.
 - **Zapełnienie w nazwach** kontenerów sortowanych i specjalnych, np. `Ores (73.4%)`.
-- **Kontenery specjalne:** `Special` w nazwie dowolnego bloku z ładownią, także na zadokowanych statkach.
+- **Kontenery specjalne:** `Special` w nazwie dowolnego bloku z ładownią, także na zadokowanych statkach
+  i bazach, które obejmują dwie opcje dokowania.
   W Custom Data jest zawsze pełna lista przedmiotów (także z modów), przy których wpisujesz chciane ilości.
 - **Rafinerie:** najpierw rudy w Twojej kolejności, wybranej z listy wszystkich rud w grze (także z modów).
   Ruda jest dzielona według prędkości rafinerii, żeby kończyły razem. Pełna rafineria robi miejsce dla ważnej rudy.
@@ -280,6 +301,8 @@ Po ustawieniu zasięgu działa też, gdy jesteś w pobliżu grida (domyślnie wy
 - **Amunicja** trafia do wieżyczek i dział (także bloków WeaponCore) do ustawionego wypełnienia.
 - **Zadokowane statki** są rozładowywane do kontenerów bazy, a ich reaktory, generatory i broń dostają paliwo,
   lód i amunicję. `[No Sorting]` albo `[No IIM]` w nazwie konektora lub grida wyklucza statek.
+  Opcja „też jako magazyn” (domyślnie wyłączona) robi z zadokowanych gridów część bazy: ich kontenery ze słowem typu,
+  np. `Ores`, przyjmują towar po zapełnieniu kontenerów bazy, a ich montażownie dostają zadania autocraftingu.
 - **Kilka baz:** bazę możesz oznaczyć jako poboczną wobec głównej. Gdy łączy je konektor, działa tylko Logistyka
   głównej, więc bazy nie przerzucają przedmiotów tam i z powrotem.
 - **Autocrafting** według limitów:
@@ -318,7 +341,7 @@ a `/data pl` i `/data en` zmieniają język.
 
 ### Jak to działa
 
-- Logistyka działa, **gdy siedzisz w gridzie** albo jesteś w ustawionym zasięgu. Przenosi przedmioty tak, jak gracz w terminalu. Serwer dalej
+- Logistyka działa, **gdy siedzisz w gridzie** albo jesteś w pobliżu: w ustawionym zasięgu i z połączeniem antenowym. Przenosi przedmioty tak, jak gracz w terminalu. Serwer dalej
   sprawdza własność i połączenie konwejerem, a bloki bez połączenia są wypisane na HUD.
 - Jeśli na gridzie działa inny skrypt magazynowy (PB), Logistyka czeka i pokazuje ostrzeżenie, żeby się nie kłóciły.
 - Bez skryptu PB Logistyka nigdy nie wyłącza blokom konwejera: rafinerie i reaktory dalej pobierają same, także po wyjściu, crashu i zerwanym połączeniu. Wersje do v32 mogły zostawić to ustawienie wyłączone. Logistyka włącza je z powrotem raz na sesję, gdy usiądziesz w tym gridzie.
@@ -334,6 +357,8 @@ a `/data pl` i `/data en` zmieniają język.
   sortowania, rafinerii, uranu i autocraftingu są wzorowane na tym skrypcie. Sprawdziliśmy, jak działa, i napisaliśmy
   te części od nowa w C# dla pluginu, więc część logiki jest bardzo podobna do oryginału.
   Isy's Inventory Manager: © Isy, wszelkie prawa zastrzeżone.
+
+Zapytaliśmy obu autorów o zgodę i obaj się zgodzili. Ich odpowiedzi z 29 grudnia 2026 są w części angielskiej.
 
 Dziękujemy obu autorom. Grid HUD & Logistics to osobny projekt, niezwiązany z żadnym z nich.
 

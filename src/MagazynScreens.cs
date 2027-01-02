@@ -38,13 +38,13 @@ namespace DaneHud
             if (constructor) try { mainSources = Ctx.FindGrids(0); } catch (Exception e) { Plugin.LogOnce("findgrids", e); mainSources = null; }
             var m = M;
             AddCaption(T("Logistyka: ", "Logistics: ") + g.GridName);
-            const float x = -0.39f, row = 0.042f;
+            const float x = -0.39f, row = 0.04f;
             float y = -0.4f;
 
             Check(x, y, T("Logistyka włączona dla tego grida", "Logistics enabled for this grid"), m.Enabled, v => m.Enabled = v); y += row * 0.8f;
-            Label(x + 0.035f, y, T("Działa, gdy siedzisz w tym gridzie albo jesteś w zasięgu. Wyłącz wtedy PB Isy (inaczej będą się kłócić).", "Works while you sit in this grid or are within range. Turn Isy's PB off then (or they will fight)."), 0.64f); y += row * 0.8f;
+            Label(x + 0.035f, y, T("Działa, gdy siedzisz w tym gridzie albo jesteś w pobliżu. Wyłącz wtedy PB Isy (inaczej będą się kłócić).", "Works while you sit in this grid or are nearby. Turn Isy's PB off then (or they will fight)."), 0.64f); y += row * 0.8f;
             // v35: zasięg (wspólny dla wszystkich gridów)
-            Label(x + 0.035f, y, T("Też w pobliżu, zasięg w km (0 = tylko kokpit; wszystkie gridy; limit: zasięg serwera):", "Also nearby, range in km (0 = cockpit only; all grids; limit: server sync range):"), 0.6f);
+            Label(x + 0.035f, y, T("Też w pobliżu, zasięg w km (0 = tylko kokpit; od 15 m potrzebna antena; wszystkie gridy):", "Also nearby, range in km (0 = cockpit only; past 15 m needs an antenna link; all grids):"), 0.6f);
             var cfgAll = Plugin.Cfg;
             Slider(x + 0.55f, y, 0.22f, 0f, 100f, (float)cfgAll.LogisticsRangeKm, "{0} km", 1, v => cfgAll.LogisticsRangeKm = Math.Round(v, 1)); y += row * 1.05f;
             // v39: baza poboczna — czeka, gdy połączona z główną
@@ -68,7 +68,7 @@ namespace DaneHud
                 RecreateControls(false);
             });
             Button(x + 0.675f, y, T("Szukaj", "Search"), () => { mainSources = Ctx.FindGrids(0); RecreateControls(false); }, 0.08f, 0.032f); y += row * 0.9f;
-            Label(x + 0.035f, y, T("Połączona konektorem z główną: Logistyka tej bazy czeka (rafinerie same biorą rudę), w główną działa dalej.",
+            Label(x + 0.035f, y, T("Połączona konektorem z główną: Logistyka tej bazy czeka (rafinerie same biorą rudę), a główna działa dalej.",
                                    "Connected to the main base: this base's Logistics waits (refineries pull ore themselves), the main one keeps running."), 0.6f); y += row;
 
             // --- sortowanie
@@ -82,8 +82,11 @@ namespace DaneHud
             Kw(x + 0.405f, y, T("Butle", "Bottles"), m.BottleKw, v => m.BottleKw = v, 0.08f, 0.09f);
             Kw(x + 0.59f, y, T("Jedzenie", "Food"), m.FoodKw, v => m.FoodKw = v, 0.08f, 0.09f); y += row;
             Label(x + 0.035f, y, T("Pomijane bloki:", "Skipped blocks:"), 0.7f);
-            TextBox(x + 0.2f, y, 0.3f, m.LockedKw, 300, v => m.LockedKw = v);
-            Check(x + 0.53f, y, T("zadokowane: też inne bazy", "docked: other bases too"), m.DockedStations, v => m.DockedStations = v); y += row;   // v39
+            TextBox(x + 0.17f, y, 0.16f, m.LockedKw, 300, v => m.LockedKw = v);
+            Check(x + 0.35f, y, T("zadokowane: też inne bazy", "docked: other bases too"), m.DockedStations, v => m.DockedStations = v);   // v39
+            Check(x + 0.6f, y, T("też jako magazyn", "also as storage"), m.DockedStorage, v => m.DockedStorage = v)   // v33.2
+                .SetToolTip(T("Wyłączone: zadokowane statki i bazy są tylko rozładowywane.\nWłączone: ich kontenery ze słowem typu (Ores, Ingots...) przyjmują towar po zapełnieniu\nkontenerów tej bazy, a ich montażownie i zbiorniki też pracują.",
+                              "Off: docked ships and bases are only unloaded.\nOn: their containers with a keyword (Ores, Ingots...) take items once this base's own\nare full, and their assemblers and tanks work too.")); y += row;
 
             // --- kontenery specjalne
             Check(x, y, T("Kontenery specjalne, słowo w nazwie:", "Special containers, keyword:"), m.Specials, v => m.Specials = v);
@@ -109,7 +112,7 @@ namespace DaneHud
             Ctx here0 = Magazyn.GridCtx(g);   // v45: też grid w zasięgu, nie tylko ten, w którym siedzisz
             var spb = Magazyn.RefineryScript(here0);
             Label(x + 0.035f, y, T("Rafinerie 24/7 (skrypt PB): ", "Refineries 24/7 (PB script): ") +
-                (here0 == null ? T("grid poza zasięgiem", "grid out of range") : spb != null ? T("działa w ", "running in ") + ((Sandbox.ModAPI.Ingame.IMyTerminalBlock)spb).CustomName : T("brak", "none")), 0.66f);
+                (here0 == null ? Ctx.NoLink : spb != null ? T("działa w ", "running in ") + ((Sandbox.ModAPI.Ingame.IMyTerminalBlock)spb).CustomName : T("brak", "none")), 0.66f);
             Button(0.25f, y, T("Wgraj / zaktualizuj skrypt", "Install / update script"), () =>
             {
                 Ctx cc = Magazyn.GridCtx(g);
@@ -163,7 +166,7 @@ namespace DaneHud
                 var lr = Label(x, y, T("Ustawiasz zdalnie. Skrypt PB rafinerii tego grida dostaje zmiany od razu po OK; sortowanie, lód, uran i autocrafting ruszą, gdy będziesz w tym gridzie (fotel albo zasięg).", "Remote settings. This grid's refinery PB script gets the changes right after OK; sorting, ice, uranium and autocrafting start when you are at this grid (seat or range)."), 0.58f);
                 lr.ColorMask = new Vector4(0.55f, 0.85f, 1f, 1f); y += row * 0.75f;
             }
-            Label(x, y, T("Stan: ", "State: ") + (!m.Enabled ? T("wyłączony", "off") : !here ? T("usiądź w tym gridzie, żeby ruszył", "sit in this grid to start it") : mg.State)
+            Label(x, y, T("Stan: ", "State: ") + (!m.Enabled ? T("wyłączony", "off") : !here ? (here0 == null ? Ctx.NoLink : T("usiądź w tym gridzie, żeby ruszył", "sit in this grid to start it")) : mg.State)
                 + "   " + T("przeniesienia: ", "moves: ") + mg.Moved + "   " + T("kolejka: ", "queued: ") + mg.Queued, 0.7f); y += row * 0.8f;
             if (!string.IsNullOrEmpty(mg.Warning)) { var l = Label(x, y, mg.Warning, 0.7f); l.ColorMask = new Vector4(1f, 0.35f, 0.35f, 1f); y += row * 0.8f; }
             if (mg.Unreachable.Count > 0)
@@ -171,7 +174,7 @@ namespace DaneHud
                 var l2 = Label(x, y, T("Bez połączenia konwejerem (skąd » dokąd): ", "Not connected by conveyor (from » to): ") + string.Join(", ", mg.Unreachable.Take(5)), 0.64f);
                 l2.ColorMask = new Vector4(1f, 0.6f, 0.3f, 1f); y += row * 0.7f;
             }
-            foreach (var r in mg.Recent.Take(2)) { Label(x, y, r, 0.6f); y += row * 0.6f; }
+            foreach (var r in mg.Recent.Take(2)) { if (y > 0.482f) break; Label(x, y, r, 0.6f); y += row * 0.6f; }
 
             Button(0.31f, 0.455f, "OK", () => CloseScreen(false), 0.14f, 0.036f);   // v40: w rogu, nie zasłania stanu
         }
@@ -191,7 +194,9 @@ namespace DaneHud
                 try
                 {
                     var c = Magazyn.GridCtx(g);
-                    if (c != null && Magazyn.PushScriptConfig(c, M))
+                    if (c == null)
+                        Sandbox.ModAPI.MyAPIGateway.Utilities?.ShowNotification(g.GridName + ": " + Ctx.NoLink + T(" — ustawienia zapisane tylko u Ciebie.", " - settings saved on your side only."), 3000);
+                    else if (Magazyn.PushScriptConfig(c, M))
                         Sandbox.ModAPI.MyAPIGateway.Utilities?.ShowNotification(T("Ustawienia rafinerii wysłane do skryptu PB: ", "Refinery settings sent to the PB script: ") + g.GridName, 2500);
                 }
                 catch (Exception e) { Plugin.LogOnce("push", e); }
@@ -251,7 +256,7 @@ namespace DaneHud
         {
             var c = Magazyn.GridCtx(p);
             int n = p.Magazyn.Quotas.Count(q => q.Amount > 0);
-            return (c?.Grid?.CustomName ?? p.GridName) + T("  (limity: ", "  (limits: ") + n + ")" + (c == null ? T("  poza zasięgiem", "  out of range") : "");
+            return (c?.Grid?.CustomName ?? p.GridName) + T("  (limity: ", "  (limits: ") + n + ")" + (c == null ? "  " + Ctx.NoLink : "");
         }
 
         public override string GetFriendlyName() => "DaneHudOreOrder";
@@ -402,11 +407,11 @@ namespace DaneHud
             try
             {
                 var here = g != null ? Magazyn.GridCtx(g) : null;
-                if (here == null) { Fail(T("Ten grid jest poza zasięgiem — nie widać jego rafinerii.", "This grid is out of range — its refineries are not visible.")); return; }
+                if (here == null) { Fail(T("Brak połączenia antenowego z tym gridem — nie widać jego rafinerii.", "No antenna link to this grid — its refineries are not visible.")); return; }
                 if (calcSel < 0 || calcSel >= calcs.Count) { Fail(T("Żadna baza nie ma limitów autocraftingu.", "No base has autocrafting limits.")); return; }
                 var sp = calcs[calcSel];
                 var c = Magazyn.GridCtx(sp);
-                if (c == null) { Fail(T("Wybrana baza jest poza zasięgiem — nie widać jej zapasów.", "The chosen base is out of range — its stock is not visible.")); return; }
+                if (c == null) { Fail(T("Brak połączenia antenowego z wybraną bazą — nie widać jej zapasów.", "No antenna link to the chosen base — its stock is not visible.")); return; }
                 string name = c.Grid?.CustomName ?? sp.GridName;
                 var el = sp.Windows.SelectMany(w => w.Elements).FirstOrDefault(e => e.Kind == ElementKind.ProductionCalc)
                       ?? new ElementCfg { Kind = ElementKind.ProductionCalc, Filter = "*", FromPlugin = true, Text = "Autocrafting" };
@@ -606,7 +611,7 @@ namespace DaneHud
             Button(0.07f, -0.39f, T("Importuj z LCD Isy", "Import from Isy's LCD"), () =>
             {
                 Ctx c = Magazyn.GridCtx(g);
-                if (c == null) { info = T("Grid z LCD Isy poza zasięgiem.", "The grid with Isy's LCD is out of range."); RecreateControls(false); return; }
+                if (c == null) { info = T("Brak połączenia antenowego z gridem z LCD Isy.", "No antenna link to the grid with Isy's LCD."); RecreateControls(false); return; }
                 int n = Magazyn.ImportFromIsy(c, m, "Autocrafting", out int unknown);
                 info = n == 0 ? T("Nie znaleziono LCD „Autocrafting” albo jest pusty.", "No \"Autocrafting\" LCD found, or it is empty.")
                               : T($"Wczytano {n} limitów", $"Imported {n} limits") + (unknown > 0 ? T($", nierozpoznane: {unknown}", $", unrecognized: {unknown}") : "");

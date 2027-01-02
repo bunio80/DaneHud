@@ -389,6 +389,7 @@ namespace DaneHud
         public bool FillBottles = true;     // jak u Isy: niepełne butle do zbiornika / generatora, pełne do kontenera Bottles
         public bool Docked = true;          // jak u Isy: sortuj też z gridów zadokowanych konektorem (bez [No Sorting] / [No IIM])
         public bool DockedStations = true;  // v39: przy Docked także z połączonych stacji (gridy statyczne = inne bazy)
+        public bool DockedStorage;          // v33.2: przy Docked kontenery ze słowem typu, zbiorniki i montażownie z podłączonych gridów pracują jak bazy
         /// <summary>v39: ta baza jest poboczna — grid główny; gdy połączona z nim konektorem, jej Logistyka czeka. 0 / "" = samodzielna albo główna.</summary>
         public long MainGridId = 0;
         public string MainGridName = "";

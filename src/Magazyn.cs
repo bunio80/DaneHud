@@ -192,7 +192,7 @@ namespace DaneHud
             return string.Join(";", d.Select(kv => kv.Key + ":" + kv.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         }
 
-        /// <summary>v45: stan grida edytowanego w ustawieniach: ten, w którym siedzisz, albo inny w zasięgu (po Id, potem po nazwie).</summary>
+        /// <summary>v45: stan grida edytowanego w ustawieniach: ten, w którym siedzisz, albo inny, z którym masz połączenie (po Id, potem po nazwie).</summary>
         internal static Ctx GridCtx(GridProfile g)
         {
             if (g == null) return null;
@@ -205,11 +205,12 @@ namespace DaneHud
                 {
                     var all = new HashSet<VRage.ModAPI.IMyEntity>();
                     Sandbox.ModAPI.MyAPIGateway.Entities.GetEntities(all, x => x is VRage.Game.ModAPI.IMyCubeGrid gg && string.Equals(gg.CustomName, g.GridName, StringComparison.Ordinal));
-                    grid = all.OfType<VRage.Game.ModAPI.IMyCubeGrid>().OrderByDescending(x => ((MyCubeGrid)x).BlocksCount).FirstOrDefault();
+                    grid = all.OfType<VRage.Game.ModAPI.IMyCubeGrid>().OrderByDescending(x => ((MyCubeGrid)x).BlocksCount).FirstOrDefault(Ctx.CanUse);
                     if (grid != null) g.GridId = grid.EntityId;
                 }
-                if (grid == null || grid.Closed) return null;
+                if (grid == null || grid.Closed || !Ctx.CanUse(grid)) return null;   // v33.2: bez połączenia nie widać danych i serwer nie przyjmie zmian
                 var c = Ctx.ForGrid(grid, null);
+                c.KeepAccessible();
                 c.Remote = true;
                 c.Profile = g;
                 return c;
@@ -371,7 +372,7 @@ namespace DaneHud
         /// </summary>
         internal static string InstallScript(Ctx c, MagazynCfg m)
         {
-            if (c == null) return T("Usiądź w gridzie bazy.", "Sit in the base grid.");
+            if (c == null) return T("Brak połączenia antenowego — usiądź w tym gridzie albo podejdź do niego.", "No antenna link — sit in this grid or walk up to it.");
             var pbs = c.Blocks.Where(Access).OfType<Sandbox.ModAPI.IMyProgrammableBlock>().Where(p => ((MyCubeBlock)p).IsFunctional).ToList();
             var pb = pbs.FirstOrDefault(p => (p.CustomData ?? "").Contains(ScriptTag))
                   ?? pbs.FirstOrDefault(p => (p.CustomName ?? "").IndexOf("Rafinerie", StringComparison.OrdinalIgnoreCase) >= 0
@@ -674,10 +675,11 @@ namespace DaneHud
                     // v86: blok „Special” (dowolny) na podłączonym gridzie zbierany niżej; tu tylko wyjście produkcji do magazynu
                     if (IsSpecialName(b, inv0, name, m)) { SpecialOutputs(b, name); continue; }
                     if (IsWeapon(b, inv0)) { Weapons.Add(b); continue; }
-                    ConnectedBlocks.Add(b);
                     // v86 (jak Isy — widzi wszystko podłączone): kontener ze słowem typu (Ores/Ingots/...) na podłączonym gridzie
                     // jest częścią magazynu — przyjmuje towar, liczy się do zapasu i %; bez słowa — jak dotąd rozładowywany
-                    if (b is Ing.IMyCargoContainer && kw.Any(kv => !string.IsNullOrEmpty(kv.Value) && name.IndexOf(kv.Value, StringComparison.OrdinalIgnoreCase) >= 0))
+                    // v33.2: tylko przy włączonej opcji; domyślnie (jak do v32) zadokowany grid jest wyłącznie rozładowywany
+                    if (m.DockedStorage) ConnectedBlocks.Add(b);
+                    if (m.DockedStorage && b is Ing.IMyCargoContainer && kw.Any(kv => !string.IsNullOrEmpty(kv.Value) && name.IndexOf(kv.Value, StringComparison.OrdinalIgnoreCase) >= 0))
                     {
                         var x = new Inv { Block = b, I = inv0, Name = name };
                         Cargo.Add(x);
@@ -685,14 +687,16 @@ namespace DaneHud
                             if (!string.IsNullOrEmpty(kv.Value) && name.IndexOf(kv.Value, StringComparison.OrdinalIgnoreCase) >= 0) Typed[kv.Key].Add(x);
                         Sources.Add(x);
                     }
-                    else if (b is Ing.IMyGasTank)
+                    else if (m.DockedStorage && b is Ing.IMyGasTank)
                     {
                         // v86: zbiorniki podłączonych gridów — napełnianie butli, pełne butle wychodzą
                         Tanks.Add(b);
                         Sources.Add(new Inv { Block = b, I = inv0, Name = name, Keep = id => !IsBottle(id) });
                     }
                     else if (b is Ing.IMyAssembler)
-                        AddAssembler(b, inv0, name, dOn);   // v86: montażownie podłączonych gridów pracują w autocraftingu
+                    {
+                        if (m.DockedStorage) AddAssembler(b, inv0, name, dOn);   // v86: montażownie podłączonych gridów pracują w autocraftingu
+                    }
                     else if (b is Ing.IMyCargoContainer || b is Ing.IMyShipConnector || b is Ing.IMyShipDrill || b is Ing.IMyShipGrinder || b is Ing.IMyCollector || b is Ing.IMyShipController)
                         Sources.Add(new Inv { Block = b, I = inv0, Name = name });
                     else if (b is Ing.IMyGasGenerator && MakesGas(b))
@@ -789,12 +793,20 @@ namespace DaneHud
                         if (on) Reactors.Add(b);
                     }
                 }
-                // v86: jak u Isy — kontenery specjalne na WSZYSTKIM, co podłączone konektorem (statki, inne stacje),
-                // niezależnie od opcji Docked/DockedStations; wyklucza tylko [No IIM]/[No Sorting] i słowa pomijania
+                // v33.2: najpierw kontenery bazy, dopiero po nich kontenery podłączonych gridów
+                if (m.DockedStorage && DockedGrids.Count > 0)
+                    foreach (var l in Typed.Values.Concat(new[] { Cargo }))
+                    {
+                        var baseFirst = l.OrderBy(x => DockedGrids.Contains(x.Block.CubeGrid.EntityId)).ToList();
+                        l.Clear();
+                        l.AddRange(baseFirst);
+                    }
+                // v86: jak u Isy — kontenery specjalne też na gridach podłączonych konektorem (statki, inne stacje);
+                // v33.2: tylko tych, które obejmują opcje Docked/DockedStations
                 if (m.Specials && !string.IsNullOrEmpty(m.SpecialKw))
                 {
                     var seen = new HashSet<long>(Specials.Select(s => s.Inv.Block.EntityId));
-                    foreach (var b in DockedBlocks(c, m, true).OrderBy(Ctx.NameOf, StringComparer.OrdinalIgnoreCase))
+                    foreach (var b in docked.OrderBy(Ctx.NameOf, StringComparer.OrdinalIgnoreCase))
                     {
                         if (b.InventoryCount == 0 || !b.IsFunctional || seen.Contains(b.EntityId)) continue;
                         string name = Ctx.NameOf(b);
@@ -898,7 +910,7 @@ namespace DaneHud
             /// Pomija: grid za konektorem z [No Sorting] / [No IIM] w nazwie (po dowolnej stronie), grid z tym słowem w nazwie,
             /// bloki, do których gracz nie ma dostępu.
             /// </summary>
-            static List<MyCubeBlock> DockedBlocks(Ctx c, MagazynCfg m, bool all = false)
+            static List<MyCubeBlock> DockedBlocks(Ctx c, MagazynCfg m)
             {
                 var res = new List<MyCubeBlock>();
                 var logical = new List<VRage.Game.ModAPI.IMyCubeGrid>();
@@ -927,7 +939,7 @@ namespace DaneHud
                 foreach (var g in others)
                 {
                     if (skip.Contains(g.EntityId)) continue;
-                    if (!all && !m.DockedStations && IsStation(g)) continue;   // v39: inna baza (stacja) — jej ładowni nie ruszamy
+                    if (!m.DockedStations && IsStation(g)) continue;   // v39: inna baza (stacja) — jej ładowni nie ruszamy
                     foreach (var b in g.GetFatBlocks())
                     {
                         if (b == null || b.Closed || !b.HasInventory) continue;

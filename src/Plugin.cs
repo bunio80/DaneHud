@@ -23,7 +23,7 @@ namespace DaneHud
 
     public class Plugin : IPlugin
     {
-        internal const string Version = "33.1";
+        internal const string Version = "33.2";
         internal static Config Cfg;
         internal static volatile Snapshot Shown;      // okna i wiersze do narysowania (null = nic)
         internal static bool Seated;
@@ -220,7 +220,7 @@ namespace DaneHud
                     }
                     if (wctx == null)
                     {
-                        rows[i] = RowBuilder.Message(w, (string.IsNullOrEmpty(w.SourceGridName) ? "?" : w.SourceGridName) + L.T(": poza zasięgiem", ": out of range"));
+                        rows[i] = RowBuilder.Message(w, (string.IsNullOrEmpty(w.SourceGridName) ? "?" : w.SourceGridName) + ": " + Ctx.NoLink);
                         continue;
                     }
                     if (inv && mp && Cfg.LiveInventory) { long t = wctx.TerminalEntityId(); if (t != 0 && !remoteInv.Contains(t)) remoteInv.Add(t); }
@@ -263,6 +263,7 @@ namespace DaneHud
             overlay = null;
             try { if (hookedUtil != null) hookedUtil.MessageEntered -= OnMessage; } catch { }
             try { if (MyAPIGateway.Utilities != null) MyAPIGateway.Utilities.MessageEntered -= OnMessage; } catch { }
+            WcApi.Release();   // v33.2
             hookedUtil = null;
             hooked = null;
         }

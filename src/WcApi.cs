@@ -11,6 +11,7 @@ namespace DaneHud
     {
         const long Channel = 67549756549;
         static object session;                    // MySession, dla którego zarejestrowano handler
+        static VRage.Game.ModAPI.IMyUtilities hooked;   // v33.2: gdzie jest zarejestrowany (gra trzyma handlery między światami)
         static Func<MyDefinitionId, float> getMaxPower;
         static Func<MyEntity, bool> hasCoreWeapon;
         static readonly Dictionary<MyDefinitionId, float> maxCache = new Dictionary<MyDefinitionId, float>();
@@ -22,14 +23,24 @@ namespace DaneHud
         {
             var s = Sandbox.Game.World.MySession.Static;
             if (s == null || MyAPIGateway.Utilities == null || ReferenceEquals(s, session)) return;
+            Release();
             session = s;
-            getMaxPower = null; hasCoreWeapon = null; maxCache.Clear();
             try
             {
-                MyAPIGateway.Utilities.RegisterMessageHandler(Channel, Handle);
+                hooked = MyAPIGateway.Utilities;
+                hooked.RegisterMessageHandler(Channel, Handle);
                 MyAPIGateway.Utilities.SendModMessage(Channel, "ApiEndpointRequest");
             }
             catch { }
+        }
+
+        /// <summary>v33.2: wyjście ze świata — wyrejestruj handler (z zapamiętanego obiektu: gra zeruje MyAPIGateway.Utilities wcześniej).</summary>
+        public static void Release()
+        {
+            try { hooked?.UnregisterMessageHandler(Channel, Handle); } catch { }
+            hooked = null;
+            session = null;
+            getMaxPower = null; hasCoreWeapon = null; maxCache.Clear();
         }
 
         static void Handle(object o)
